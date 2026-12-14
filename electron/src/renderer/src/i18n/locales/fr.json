@@ -622,6 +622,17 @@
     "engine_cannot_reuse_sample": "{{engine}} ne peut pas utiliser d'audio de référence ; il ne peut donc pas régénérer cette voix enregistrée à partir de son échantillon. Choisissez un moteur compatible avec le clonage de voix, comme OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Copier le script (JSON)",
+    "script_json_copied": "Script copié dans le presse-papiers",
+    "script_json_copy_failed": "Impossible de copier le script",
+    "preview_voices": "Voix (doublage)",
+    "preview_background": "Son de fond",
+    "preview_mix_hint": "Aperçu uniquement : ces réglages concernent les pistes doublées, pas le son original ni les exports.",
+    "preview_mix_failed": "Impossible de lire les pistes de l’aperçu. Vérifiez que la séparation du fond sonore est disponible et réessayez.",
+    "script_json_button": "Script / JSON",
+    "script_json_export": "Exporter le script original (JSON)",
+    "script_json_help": "Exportez le dialogue détecté, remplissez translation pour chaque segment, puis chargez le JSON et appliquez-le à la langue cible choisie. Conservez les ID, le texte original, les temps et les codes de langue. SRT, VTT et TXT sont aussi acceptés.",
+    "script_json_invalid": "Script JSON invalide. Vérifiez les langues, les ID, le texte original et les temps, puis traduisez tous les segments.",
     "timing_label": "Synchronisation",
     "timing_concise": "Concis",
     "timing_stretch_video": "Étirer la vidéo",

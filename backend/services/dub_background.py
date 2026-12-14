@@ -17,7 +17,13 @@ FADE_S = .01
 _locks: dict[str, asyncio.Lock] = {}
 
 
-def dialogue_intervals(segments: list[dict]) -> list[tuple[float, float]]:
+def dialogue_intervals(
+    segments: list[dict],
+    *,
+    pad_pre: float = 0.0,
+    pad_post: float = 0.0,
+    max_gap: float = 0.0,
+) -> list[tuple[float, float]]:
     """Merged ``(start, end)`` speech regions.
 
     A cue with no duration (``end <= start``, after SRT import rounding or a
@@ -33,15 +39,17 @@ def dialogue_intervals(segments: list[dict]) -> list[tuple[float, float]]:
             continue
         if not math.isfinite(a) or not math.isfinite(b):
             continue
-        a = max(0.0, a)
+        a = max(0.0, a - pad_pre)
+        b = max(a, b + pad_post)
         if b <= a:
             continue
         intervals.append((a, b))
     if not intervals:
         raise ValueError('No dialogue segment has usable timing')
+    intervals.sort()
     merged: list[tuple[float, float]] = []
-    for a, b in sorted(intervals):
-        if merged and a <= merged[-1][1]:
+    for a, b in intervals:
+        if merged and a <= merged[-1][1] + max_gap:
             merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
         else:
             merged.append((a, b))
@@ -75,38 +83,76 @@ def retime_chunk_filter(index: int, a: float, b: float, ratio: float, origin: fl
     return '[0:a]' + ','.join(stages) + f'[c{index}]'
 
 
-def splice_background(original: str, separated: str, output: str, intervals: list[tuple[float, float]]) -> None:
+def splice_background(
+    original: str,
+    separated: str,
+    output: str,
+    intervals: list[tuple[float, float]],
+    vocals: str | None = None,
+) -> None:
     """Stream in bounded memory; crossfades lie INSIDE dialogue intervals."""
     import numpy as np
     import soundfile as sf
 
-    with sf.SoundFile(original) as src, sf.SoundFile(separated) as bed:
-        if src.samplerate != bed.samplerate or src.channels != bed.channels:
-            raise ValueError('Background inputs must have matching sample format')
-        if bed.frames < src.frames - int(.1 * src.samplerate):
-            raise ValueError('Separated background is incomplete')
-        with sf.SoundFile(output, 'w', samplerate=src.samplerate, channels=src.channels, subtype='FLOAT') as out:
-            offset = 0
-            active = 0
-            while True:
-                wave = src.read(65536, dtype='float32', always_2d=True)
-                if not len(wave):
-                    break
-                background = bed.read(len(wave), dtype='float32', always_2d=True)
-                if len(background) < len(wave):
-                    background = np.pad(background, ((0, len(wave)-len(background)), (0, 0)))
-                times = np.arange(offset, offset + len(wave)) / src.samplerate
-                mask = np.zeros(len(wave), dtype='float32')
-                while active < len(intervals) and intervals[active][1] < times[0]:
-                    active += 1
-                for a, b in intervals[active:]:
-                    if a > times[-1]:
+    voc_file = None
+    if vocals and os.path.isfile(vocals):
+        try:
+            voc_file = sf.SoundFile(vocals)
+        except Exception:
+            voc_file = None
+
+    try:
+        with sf.SoundFile(original) as src, sf.SoundFile(separated) as bed:
+            if src.samplerate != bed.samplerate or src.channels != bed.channels:
+                raise ValueError('Background inputs must have matching sample format')
+            if bed.frames < src.frames - int(.1 * src.samplerate):
+                raise ValueError('Separated background is incomplete')
+            if voc_file is not None:
+                if voc_file.samplerate != src.samplerate or voc_file.channels != src.channels:
+                    voc_file.close()
+                    voc_file = None
+            with sf.SoundFile(output, 'w', samplerate=src.samplerate, channels=src.channels, subtype='FLOAT') as out:
+                offset = 0
+                active = 0
+                while True:
+                    wave = src.read(65536, dtype='float32', always_2d=True)
+                    if not len(wave):
                         break
-                    fade = min(FADE_S, (b-a)/2)
-                    envelope = np.clip(np.minimum((times-a)/fade, (b-times)/fade), 0, 1)
-                    mask = np.maximum(mask, envelope)
-                out.write(wave * (1-mask[:, None]) + background * mask[:, None])
-                offset += len(wave)
+                    background = bed.read(len(wave), dtype='float32', always_2d=True)
+                    if len(background) < len(wave):
+                        background = np.pad(background, ((0, len(wave)-len(background)), (0, 0)))
+                    times = np.arange(offset, offset + len(wave)) / src.samplerate
+                    mask = np.zeros(len(wave), dtype='float32')
+                    while active < len(intervals) and intervals[active][1] < times[0]:
+                        active += 1
+                    for a, b in intervals[active:]:
+                        if a > times[-1]:
+                            break
+                        fade = min(FADE_S, (b-a)/2)
+                        envelope = np.clip(np.minimum((times-a)/fade, (b-times)/fade), 0, 1)
+                        mask = np.maximum(mask, envelope)
+
+                    if voc_file is not None:
+                        voc_chunk = voc_file.read(len(wave), dtype='float32', always_2d=True)
+                        if len(voc_chunk) < len(wave):
+                            voc_chunk = np.pad(voc_chunk, ((0, len(wave)-len(voc_chunk)), (0, 0)))
+                        voc_env = np.max(np.abs(voc_chunk), axis=-1)
+                        voc_active = (voc_env > 0.04).astype(np.float32)
+                        if np.any(voc_active):
+                            kernel_size = int(src.samplerate * 0.06)
+                            if kernel_size > 1:
+                                try:
+                                    from scipy.ndimage import maximum_filter1d
+                                    voc_active = maximum_filter1d(voc_active, size=kernel_size)
+                                except Exception:
+                                    pass
+                            mask = np.maximum(mask, voc_active)
+
+                    out.write(wave * (1-mask[:, None]) + background * mask[:, None])
+                    offset += len(wave)
+    finally:
+        if voc_file is not None:
+            voc_file.close()
 
 
 async def _checked(cmd: list[str]) -> None:
@@ -115,7 +161,15 @@ async def _checked(cmd: list[str]) -> None:
         raise RuntimeError('Could not preserve original background audio: ' + str(error)[-500:])
 
 
-async def surgical_background(source: str, separated: str, cache_dir: str, segments: list[dict], plan: list[dict], duration: float) -> str:
+async def surgical_background(
+    source: str,
+    separated: str,
+    cache_dir: str,
+    segments: list[dict],
+    plan: list[dict],
+    duration: float,
+    vocals: str | None = None,
+) -> str:
     # Only entries that span time are rendered (expand_retime_chunks drops the
     # rest), so a zero-length cue's meaningless ratio must not fail the export.
     for chunk in plan:
@@ -124,9 +178,11 @@ async def surgical_background(source: str, separated: str, cache_dir: str, segme
             continue
         if not math.isfinite(ratio) or ratio <= 0:
             raise ValueError("Invalid background retiming ratio")
-    intervals = dialogue_intervals(segments)
+    intervals = dialogue_intervals(segments, pad_pre=0.15, pad_post=0.25, max_gap=0.8)
     identity = [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in (source, separated)]
-    key = hashlib.sha256(json.dumps([2, identity, intervals, plan, duration], sort_keys=True).encode()).hexdigest()[:24]
+    if vocals and os.path.isfile(vocals):
+        identity.append((vocals, os.stat(vocals).st_size, os.stat(vocals).st_mtime_ns))
+    key = hashlib.sha256(json.dumps([3, identity, intervals, plan, duration], sort_keys=True).encode()).hexdigest()[:24]
     target = str(Path(cache_dir) / f'surgical_{key}.wav')
     async with _locks.setdefault(target, asyncio.Lock()):
         if os.path.isfile(target):
@@ -139,7 +195,14 @@ async def surgical_background(source: str, separated: str, cache_dir: str, segme
                 # separated from: a forced first track (-map 0:a:0) could pick
                 # a different stream than the one Demucs saw.
                 await _checked([ffmpeg, '-y', '-i', inp, '-vn', '-ar', str(RATE), '-ac', '2', '-c:a', 'pcm_f32le', out])
-            await asyncio.to_thread(splice_background, original, bed, spliced, intervals)
+            voc_tmp = None
+            if vocals and os.path.isfile(vocals):
+                voc_tmp = str(Path(tmp)/'vocals.wav')
+                try:
+                    await _checked([ffmpeg, '-y', '-i', vocals, '-vn', '-ar', str(RATE), '-ac', '2', '-c:a', 'pcm_f32le', voc_tmp])
+                except Exception as e:
+                    voc_tmp = None
+            await asyncio.to_thread(splice_background, original, bed, spliced, intervals, voc_tmp)
             if plan and any(abs(float(p['stretch_ratio'])-1) > 1e-6 for p in plan):
                 chunks = expand_retime_chunks(plan, duration)
                 # Bound filter buffering for long projects; trim each batch's

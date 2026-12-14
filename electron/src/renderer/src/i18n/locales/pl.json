@@ -624,6 +624,17 @@
     "engine_cannot_reuse_sample": "{{engine}} nie może używać dźwięku referencyjnego, więc nie odtworzy tego zapisanego głosu z jego próbki. Wybierz silnik obsługujący klonowanie głosu, np. OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Kopiuj scenariusz (JSON)",
+    "script_json_copied": "Scenariusz skopiowano do schowka",
+    "script_json_copy_failed": "Nie udało się skopiować scenariusza",
+    "preview_voices": "Głosy (dubbing)",
+    "preview_background": "Dźwięk tła",
+    "preview_mix_hint": "Tylko podgląd: te ustawienia dotyczą ścieżek dubbingu, a nie oryginalnego dźwięku ani eksportu.",
+    "preview_mix_failed": "Nie udało się odtworzyć ścieżek podglądu. Sprawdź, czy separacja tła jest dostępna, i spróbuj ponownie.",
+    "script_json_button": "Scenariusz / JSON",
+    "script_json_export": "Eksportuj oryginalny scenariusz (JSON)",
+    "script_json_help": "Wyeksportuj rozpoznany dialog, uzupełnij translation dla każdego segmentu i wczytaj JSON dla wybranego języka docelowego. Zachowaj ID, tekst oryginalny, czasy i kody języków. Obsługiwane są też SRT, VTT i TXT.",
+    "script_json_invalid": "Nieprawidłowy scenariusz JSON. Sprawdź języki, ID, tekst oryginalny i czasy oraz przetłumacz wszystkie segmenty.",
     "timing_label": "Synchronizacja",
     "timing_concise": "Zwięźle",
     "timing_stretch_video": "Wydłuż wideo",

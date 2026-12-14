@@ -288,7 +288,7 @@ export function launchArgs(
       'run',
       '--format',
       'json',
-      ...(appOperationOnly ? ['--pure'] : mode === 'fix' ? ['--auto'] : []),
+      ...(appOperationOnly ? [] : mode === 'fix' ? ['--auto'] : []),
     ];
   }
   return ['--print', '--mode', 'json'];
@@ -499,7 +499,7 @@ export function translationLaunchArgs(agent: RepairAgentId): string[] {
       '--mcp-config',
       '{"mcpServers":{}}',
     ];
-  if (agent === 'opencode') return ['run', '--format', 'json', '--pure'];
+  if (agent === 'opencode') return ['run', '--format', 'json'];
   return [
     '--print',
     '--mode',

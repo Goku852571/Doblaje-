@@ -43,7 +43,7 @@ def app_client(tmp_path, monkeypatch):
     importlib.reload(_main)
 
     import services.dub_background as background
-    async def fake_background(source, separated, *args):
+    async def fake_background(source, separated, *args, **kwargs):
         return separated
     monkeypatch.setattr(background, "surgical_background", fake_background)
 
@@ -94,7 +94,7 @@ def _fake_ffmpeg_factory(write_file: bool = True):
             # Positional cmd ends with "<output>" "-y" — scan for an abs path arg.
             out = None
             for arg in reversed(cmd):
-                if isinstance(arg, str) and arg.startswith("/") and "." in Path(arg).name:
+                if isinstance(arg, str) and Path(arg).is_absolute() and "." in Path(arg).name:
                     out = arg
                     break
             if out:
@@ -132,7 +132,7 @@ class TestDubExportUniqueness:
         assert response.headers["accept-ranges"] == "bytes"
         assert response.content == b""
         run_ffmpeg.assert_not_called()
-        assert not (job_dir / "exports" / "preview_v2_es_surgical_v2_no_vocals.mp4").exists()
+        assert not (job_dir / "exports" / "preview_v3_es_surgical_v2_no_vocals.mp4").exists()
 
     def test_preview_is_faststart_and_reuses_immutable_cache(self, app_client):
         client, dc, dx, tmp = app_client
@@ -155,9 +155,10 @@ class TestDubExportUniqueness:
         assert second.status_code == 200, second.text
         assert len(commands) == 1
         assert commands[0][commands[0].index("-movflags") + 1] == "+faststart"
+        assert commands[0][commands[0].index("-reinit_filter") + 1] == "0"
         assert first.headers["cache-control"] == "private, max-age=31536000, immutable"
         assert first.headers["accept-ranges"] == "bytes"
-        assert (job_dir / "exports" / "preview_v2_es_surgical_v2_no_vocals.mp4").is_file()
+        assert (job_dir / "exports" / "preview_v3_es_surgical_v2_no_vocals.mp4").is_file()
 
     def test_original_only_resolves_stale_default_before_retime(self, app_client):
         client, dc, dx, tmp = app_client

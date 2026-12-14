@@ -622,6 +622,17 @@
     "engine_cannot_reuse_sample": "{{engine}} não consegue usar áudio de referência, por isso não pode gerar novamente esta voz salva a partir da amostra. Mude para um motor compatível com clonagem de voz, como o OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Copiar guião (JSON)",
+    "script_json_copied": "Guião copiado para a área de transferência",
+    "script_json_copy_failed": "Não foi possível copiar o guião",
+    "preview_voices": "Vozes (dobragem)",
+    "preview_background": "Som de fundo",
+    "preview_mix_hint": "Apenas pré-visualização: estes controlos aplicam-se às faixas dobradas, não ao áudio original nem às exportações.",
+    "preview_mix_failed": "Não foi possível reproduzir as faixas de pré-visualização. Verifique se a separação do fundo está disponível e tente novamente.",
+    "script_json_button": "Roteiro / JSON",
+    "script_json_export": "Exportar roteiro original (JSON)",
+    "script_json_help": "Exporte o diálogo detectado, preencha translation em cada segmento e carregue o JSON para aplicar ao idioma de destino selecionado. Preserve IDs, texto original, tempos e códigos de idioma. SRT, VTT e TXT também são aceitos.",
+    "script_json_invalid": "Roteiro JSON inválido. Confira idiomas, IDs, texto original e tempos e traduza todos os segmentos.",
     "timing_label": "Sincronização",
     "timing_concise": "Conciso",
     "timing_stretch_video": "Estender vídeo",

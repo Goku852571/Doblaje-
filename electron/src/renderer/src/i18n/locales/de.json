@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} kann kein Referenzaudio verwenden und diese gespeicherte Stimme daher nicht aus ihrem Sample neu erzeugen. Wechsle zu einer Engine mit Stimmklonen, etwa OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Skript kopieren (JSON)",
+    "script_json_copied": "Skript in die Zwischenablage kopiert",
+    "script_json_copy_failed": "Das Skript konnte nicht kopiert werden",
+    "preview_voices": "Stimmen (Synchronisation)",
+    "preview_background": "Hintergrundton",
+    "preview_mix_hint": "Nur Vorschau: Diese Regler gelten für synchronisierte Spuren, nicht für Originalton oder Exporte.",
+    "preview_mix_failed": "Die Vorschauspuren konnten nicht abgespielt werden. Prüfe, ob die Hintergrundtrennung verfügbar ist, und versuche es erneut.",
+    "script_json_button": "Skript / JSON",
+    "script_json_export": "Originalskript exportieren (JSON)",
+    "script_json_help": "Erkannten Dialog exportieren, translation für jedes Segment ausfüllen, dann JSON laden und auf die gewählte Zielsprache anwenden. IDs, Originaltext, Zeiten und Sprachcodes beibehalten. SRT, VTT und TXT werden ebenfalls unterstützt.",
+    "script_json_invalid": "Ungültiges JSON-Skript. Sprachen, Segment-IDs, Originaltext und Zeiten prüfen und alle Übersetzungen ausfüllen.",
     "timing_label": "Timing",
     "timing_concise": "Kurz",
     "timing_stretch_video": "Video strecken",

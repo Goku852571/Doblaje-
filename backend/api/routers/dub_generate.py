@@ -1565,7 +1565,7 @@ async def dub_generate(job_id: str, req: DubRequest):
             if all_segment_wavs:
                 last_orig_end = all_segment_wavs[-1][1]
                 cursor += max(0.0, orig_total_dur - last_orig_end)
-            new_total_dur = max(cursor, orig_total_dur)
+            new_total_dur = cursor if all_segment_wavs else orig_total_dur
             total_samples = int(new_total_dur * sr)
         elif strategy == "smart_fit":
             # Smart Fit: plan the audio-rate / video-ratio split per segment

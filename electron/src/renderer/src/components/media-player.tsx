@@ -88,10 +88,13 @@ export function StudioMediaPlayer({
   playerRef,
   children,
   onProviderChange,
+  externalAudio = false,
   ...props
 }: MediaPlayerProps & {
   sourceKey: string;
   playbackGroup?: string;
+  /** The caller owns this element's Web Audio graph. */
+  externalAudio?: boolean;
   playerRef: RefObject<MediaPlayerInstance | null>;
 }) {
   const release = useRef<(() => void) | null>(null);
@@ -111,7 +114,7 @@ export function StudioMediaPlayer({
   };
   const attachTap = () => {
     const element = mediaElement.current;
-    if (!aecEnabled || !element || tapDetach.current) return;
+    if (externalAudio || !aecEnabled || !element || tapDetach.current) return;
     const generation = ++tapGeneration.current;
     void attachPlaybackTap(element)
       .then((detach) => {

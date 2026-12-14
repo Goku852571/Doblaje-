@@ -797,6 +797,17 @@
     "engine_cannot_reuse_sample": "{{engine}} can't use reference audio, so it can't re-render this saved voice from its sample. Switch to an engine that supports voice cloning, such as OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Copy script (JSON)",
+    "script_json_copied": "Script copied to clipboard",
+    "script_json_copy_failed": "Could not copy the script",
+    "preview_voices": "Voices (dubbed)",
+    "preview_background": "Background sound",
+    "preview_mix_hint": "Preview only: these controls apply to dubbed tracks, not the original audio or exports.",
+    "preview_mix_failed": "Could not play the preview stems. Check that background separation is available and try again.",
+    "script_json_button": "Script / JSON",
+    "script_json_export": "Export original script (JSON)",
+    "script_json_help": "Export the detected dialogue, fill in translation for each segment, then load the JSON and apply it to the selected target language. Keep IDs, original text, times and language codes unchanged. SRT, VTT and TXT are also supported.",
+    "script_json_invalid": "Invalid JSON script. Check the languages, segment IDs, original text and times, and provide a non-empty translation for every segment.",
     "timing_label": "Timing",
     "install_engine_pkg": "Install {{pkg}}",
     "needs_install_short": "Needs install",

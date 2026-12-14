@@ -37,6 +37,8 @@ export const VideoPlayer = memo(function VideoPlayer({
   onPause,
   onSeeked,
   onCanPlay,
+  externalAudio,
+  crossOrigin,
   controls = 'full',
 }: {
   src: MediaPlayerProps['src'];
@@ -49,6 +51,8 @@ export const VideoPlayer = memo(function VideoPlayer({
   onPause?: MediaPlayerProps['onPause'];
   onSeeked?: MediaPlayerProps['onSeeked'];
   onCanPlay?: MediaPlayerProps['onCanPlay'];
+  externalAudio?: boolean;
+  crossOrigin?: MediaPlayerProps['crossOrigin'];
   controls?: 'full' | 'compact';
 }) {
   const localPlayerRef = useRef<MediaPlayerInstance>(null);
@@ -72,13 +76,18 @@ export const VideoPlayer = memo(function VideoPlayer({
       onPause={onPause}
       onSeeked={onSeeked}
       onCanPlay={onCanPlay}
+      externalAudio={externalAudio}
+      crossOrigin={crossOrigin}
       className="group @container/player relative w-full min-w-0 overflow-hidden rounded-xl border border-white/10 bg-black text-white shadow-[0_16px_40px_-24px_rgb(0_0_0/85%)]"
     >
       <MediaProvider
         loaders={videoLoaders}
         className="relative aspect-video [&_video]:h-full [&_video]:w-full [&_iframe]:h-full [&_iframe]:w-full"
       >
-        <Poster alt="" className="absolute inset-0 h-full w-full object-contain opacity-0 data-[visible]:opacity-100 data-[hidden]:hidden" />
+        <Poster
+          alt=""
+          className="absolute inset-0 h-full w-full object-contain opacity-0 data-[visible]:opacity-100 data-[hidden]:hidden"
+        />
       </MediaProvider>
       <VideoControls
         player={player}

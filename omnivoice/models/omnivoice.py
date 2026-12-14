@@ -64,6 +64,8 @@ from omnivoice.utils.audio import (
     fade_and_pad_audio,
     load_audio,
     remove_silence_safe,
+    snap_window_bounds,
+    strip_isolated_edge_glitches,
     validate_clone_reference,
 )
 from omnivoice.utils.duration import RuleDurationEstimator
@@ -975,7 +977,17 @@ class OmniVoice(PreTrainedModel):
                         "to pick the passage, and none could be loaded; "
                         "install or select one in Model Catalogue."
                     ) from exc
-            candidates = list(ref_wav.split(max_samples, dim=-1))
+            n_windows = min(
+                CLONE_REF_MAX_WINDOWS,
+                (ref_wav.size(-1) + max_samples - 1) // max_samples,
+            )
+            candidates = []
+            for idx in range(n_windows):
+                s, e = snap_window_bounds(
+                    ref_wav, self.sampling_rate, idx, CLONE_REF_WINDOW_SECONDS
+                )
+                if e > s:
+                    candidates.append(ref_wav[:, s:e])
 
             def speech_score(text):
                 return len(re.sub(r"[^\w]+", "", text or "", flags=re.UNICODE))
@@ -1111,6 +1123,9 @@ class OmniVoice(PreTrainedModel):
             Processed audio tensor of shape (1, T).
         """
         if postprocess_output:
+            generated_audio = strip_isolated_edge_glitches(
+                generated_audio, self.sampling_rate
+            )
             # #1188 (same class as the reference-clip bug): quiet generated
             # audio below the -50 dBFS silence threshold would be removed
             # wholesale here, producing an empty/near-empty WAV that fails
@@ -1121,7 +1136,7 @@ class OmniVoice(PreTrainedModel):
                 self.sampling_rate,
                 mid_sil=500,
                 lead_sil=100,
-                trail_sil=100,
+                trail_sil=220,
             )
 
         if ref_rms is not None and ref_rms < 0.1:
@@ -1354,6 +1369,7 @@ class OmniVoice(PreTrainedModel):
                 if ref_audio_tokens_list[i] is not None
                 else None,
                 speed=item_speed,
+                add_headroom=not has_dur,
             )
             num_target_tokens_list.append(est)
 
@@ -1387,7 +1403,9 @@ class OmniVoice(PreTrainedModel):
             speed=speed_list,
         )
 
-    def _estimate_target_tokens(self, text, ref_text, num_ref_audio_tokens, speed=1.0):
+    def _estimate_target_tokens(
+        self, text, ref_text, num_ref_audio_tokens, speed=1.0, add_headroom: bool = True
+    ):
         """Estimate number of target audio tokens."""
         if num_ref_audio_tokens is None or ref_text is None or len(ref_text) == 0:
             # Fall back to a simple heuristic
@@ -1399,7 +1417,12 @@ class OmniVoice(PreTrainedModel):
         )
         if speed > 0 and speed != 1.0:
             est = est / speed
-        return max(1, int(est))
+        base = max(1, int(est))
+        if not add_headroom:
+            return base
+        # Reserve slight trailing headroom (0.08-0.20 s at 25 Hz) so a final
+        # consonant decay is not truncated against the frame boundary.
+        return base + max(2, min(5, math.ceil(base * 0.03)))
 
     def _ensure_list(
         self, x: Union[Any, List[Any]], batch_size: int, auto_repeat: bool = True

@@ -111,7 +111,6 @@ describe('packaged app repair sessions', () => {
   it('does not broadly auto-approve checkout-free OpenCode operations', () => {
     const args = launchArgs('opencode', 'fix', true, 'C:\\temp\\mcp.json');
 
-    expect(args).toContain('--pure');
     expect(args).not.toContain('--auto');
   });
 

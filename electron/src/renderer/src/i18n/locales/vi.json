@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} không thể dùng âm thanh tham chiếu nên không thể tạo lại giọng đã lưu này từ mẫu của nó. Hãy chuyển sang công cụ hỗ trợ nhân bản giọng nói, chẳng hạn OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Sao chép kịch bản (JSON)",
+    "script_json_copied": "Đã sao chép kịch bản vào bộ nhớ tạm",
+    "script_json_copy_failed": "Không thể sao chép kịch bản",
+    "preview_voices": "Giọng nói (lồng tiếng)",
+    "preview_background": "Âm thanh nền",
+    "preview_mix_hint": "Chỉ xem trước: các điều khiển này áp dụng cho bản lồng tiếng, không ảnh hưởng âm thanh gốc hoặc bản xuất.",
+    "preview_mix_failed": "Không thể phát các luồng âm thanh xem trước. Hãy kiểm tra tính khả dụng của tính năng tách âm nền rồi thử lại.",
+    "script_json_button": "Kịch bản / JSON",
+    "script_json_export": "Xuất kịch bản gốc (JSON)",
+    "script_json_help": "Xuất hội thoại đã nhận dạng, điền translation cho từng đoạn rồi tải JSON để áp dụng cho ngôn ngữ đích đã chọn. Giữ nguyên ID, văn bản gốc, thời gian và mã ngôn ngữ. Cũng hỗ trợ SRT, VTT và TXT.",
+    "script_json_invalid": "Kịch bản JSON không hợp lệ. Kiểm tra ngôn ngữ, ID, văn bản gốc và thời gian, đồng thời dịch tất cả các đoạn.",
     "timing_label": "Căn thời gian",
     "timing_concise": "Ngắn gọn",
     "timing_stretch_video": "Kéo dài video",

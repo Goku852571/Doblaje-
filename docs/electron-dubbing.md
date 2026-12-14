@@ -19,6 +19,23 @@ the selected Settings > Models > Translation provider. Choose a target language,
 translate, review the text, then generate. Completed tracks can be previewed and
 exported through the native save dialog.
 
+After generation, Preview includes **Voices (dubbed)** and **Background sound**
+sliders (0–200%, in 1% steps). The levels update during playback, are remembered
+locally across sessions and track changes, and apply only to dubbed previews.
+Original audio plays unchanged. Segment gain and exported audio are unaffected.
+The controls wrap into their own rows in narrow windows and are disabled during
+work or recovery. Arrow keys change one percent; Home/End select 0/200%.
+
+The native player carries voices only; a second audio element streams the cached
+surgical background on the same dubbed timeline. Web Audio supplies separate gains
+and amplification above the native volume limit. Play, pause, seek, rate, mute and
+buffering synchronize the background with the player. `/dub/preview-stem/{job_id}/{stem}`
+(`voices` or `background`, required `lang`) serves protected, range-capable WAVs;
+background preparation reuses the existing export bed. Loading a track may prepare
+that bed, but moving either slider never requests the backend or regenerates media.
+Missing separation stops the preview with an error instead of presenting a mixed
+track as independently controllable.
+
 The import card can clear a pasted URL and its cookie attachment before ingest.
 After loading a source, Remove video (Remove audio for audio sources) returns to
 the import card, with its file and URL options, discarding the transcript and edit
@@ -70,7 +87,10 @@ its own folder.
 Interrupted preparation/generation offers Resume, which reads the existing task
 and replays its stream; generation is never resubmitted just because the UI reloaded.
 Interrupted transcription offers an explicit Retry against the existing prepared
-media, without uploading or preparing the source again. ASR restarts from the
+media, without uploading or preparing the source again. A chunk timeout or an
+ASR error that exhausts its retries rejects the pass even if earlier chunks
+produced speech. Partial results never replace the saved transcript or become a
+completed dubbing input. ASR restarts from the
 beginning because its backend stream is request-scoped, not a replayable task. Batch language runs and advanced QC controls remain in `electron/PARITY.md`.
 
 Verification: `node electron/tests/dub-smoke.mjs` against the development renderer.
@@ -394,3 +414,17 @@ audio if a later import fails validation or runs out of space.
 
 Cancelling an upload waits for its copy worker to stop before closing the input
 and clearing the reserved job, so the same upload can be retried safely.
+
+
+### Duration and synchronization
+
+**Stretch Video** changes picture speed for each cue to match the natural voice
+length. Shorter translated speech can shorten the whole movie. To retain the
+original duration and scene timings, regenerate with **Strict Slot** and
+**Time Stretch**: the speech is fitted to each original cue without changing the
+video timeline. Changing the strategy alone does not repair an existing render.
+
+Preview and export retain filter state when a source changes resolution or pixel
+format midstream. This prevents trim/concat from restarting and dropping scenes.
+Old cached previews are rebuilt. If video retiming fails, preview/export returns
+an error instead of pairing fitted speech with unsynchronized source pictures.

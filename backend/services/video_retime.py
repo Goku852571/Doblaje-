@@ -42,7 +42,7 @@ from dataclasses import dataclass
 # Module access (not ``from core.config import DUB_DIR``) so the containment
 # guards below read the live value — tests reload core.config with a
 # sandboxed data dir.
-from services.ffmpeg_utils import probe_duration, probe_frame_rates, run_ffmpeg
+from services.ffmpeg_utils import probe_duration, probe_frame_rates, probe_video_dimensions, run_ffmpeg
 
 logger = logging.getLogger("omnivoice.api")
 
@@ -140,6 +140,7 @@ def build_chunk_filter_graph(
     fps_norm: str | None = None,
     tail_pad_s: float = 0.0,
     out_fps: str | None = None,
+    scale_norm: str | None = None,
 ) -> tuple[str, str]:
     """Build the split/trim/setpts/concat filter graph for ``chunks``.
 
@@ -147,6 +148,7 @@ def build_chunk_filter_graph(
     to the legacy ``_build_video_stretch_filter_graph`` emission (same
     labels, same formatting) — the legacy builder now delegates here.
 
+    ``scale_norm`` prepends a ``scale=`` stage to normalize video dimensions.
     ``fps_norm`` prepends an ``fps=`` normalisation stage (VFR guard).
     ``out_fps`` resamples the concat output back to a constant frame rate.
     setpts leaves VFR-ish timestamps behind, and on some ffmpeg builds
@@ -161,6 +163,9 @@ def build_chunk_filter_graph(
         return "", in_label
     src = in_label
     parts: list[str] = []
+    if scale_norm:
+        parts.append(f"{src}scale={scale_norm}[vscaled]")
+        src = "[vscaled]"
     if fps_norm:
         parts.append(f"{src}fps={fps_norm}[vcfr]")
         src = "[vcfr]"
@@ -241,6 +246,7 @@ async def render_retimed_video(
     tail_pad_s: float = 0.0,
     timeout_per_batch: float = 1800.0,
     abort_check=None,
+    scale_norm: str | None = None,
 ) -> None:
     """Render ``chunks`` to a retimed MP4 at ``out_path`` via batched slices.
 
@@ -292,6 +298,7 @@ async def render_retimed_video(
                 fps_norm=fps_norm,
                 out_fps=out_fps,
                 tail_pad_s=tail_pad_s if is_last else 0.0,
+                scale_norm=scale_norm,
             )
             slice_path = os.path.join(slices_dir, f"slice_{bi:04d}.mp4")
             seek_args = (
@@ -299,6 +306,8 @@ async def render_retimed_video(
             )
             cmd = [
                 ffmpeg, "-hide_banner", "-y",
+                # Keep trim/concat state across decoder resolution/pixel-format changes.
+                "-reinit_filter", "0",
                 *seek_args,
                 # +0.5s read margin: trim's end is exclusive and fps_norm can
                 # shift a frame; reading slightly past the window is cheap.
@@ -394,8 +403,8 @@ async def prepare_smart_fit_video(
     ``track_dur`` is the fitted dub track's duration; when it exceeds the
     expected retimed video length the tail is freeze-frame padded.
 
-    Raises :class:`RetimeError` when rendering fails — the caller owns the
-    fallback ladder (un-retimed export + structured warning).
+    Raises :class:`RetimeError` when rendering fails; callers must refuse to
+    pair fitted audio with an un-retimed source video.
     """
     # ``work_path`` is server-built (under DUB_DIR) by every caller, but
     # realpath-normalise + containment-check inline anyway so the batched
@@ -409,8 +418,15 @@ async def prepare_smart_fit_video(
                           stage="plan")
 
     chunks = expand_retime_chunks(plan, orig_dur)
-    if not chunks or not any(r > 1.0 + 1e-6 for _a, _b, r in chunks):
+    if not chunks or not any(abs(r - 1.0) > 1e-4 for _a, _b, r in chunks):
         return None
+
+    # Normalise video dimensions so mid-stream resolution switches never fail
+    # the concat filter with parameter mismatches.
+    scale_norm: str | None = None
+    dims = await probe_video_dimensions(video_path)
+    if dims:
+        scale_norm = f"{dims[0]}:{dims[1]}"
 
     # VFR guard: trim-by-timestamp on a VFR stream lands on unpredictable
     # frames. Normalise to the average rate first. Probe failure → proceed
@@ -440,6 +456,7 @@ async def prepare_smart_fit_video(
             # CFR resample only when tpad needs it — without a tail pad the
             # single-pass graph stays exactly the proven legacy shape.
             out_fps=out_fps if tail_pad > 0 else None,
+            scale_norm=scale_norm,
         )
         return RetimeDecision(
             mode="filter", graph=graph, label=label,
@@ -452,6 +469,7 @@ async def prepare_smart_fit_video(
             chunks=chunks, out_path=work_path, batch_size=batch_size,
             fps_norm=fps_norm, out_fps=out_fps, tail_pad_s=tail_pad,
             abort_check=abort_check,
+            scale_norm=scale_norm,
         )
     except RetimeError as e:
         # Concat-demuxer rejection (odd container quirks) → one single-pass
@@ -465,6 +483,7 @@ async def prepare_smart_fit_video(
             graph, label = build_chunk_filter_graph(
                 chunks, "[0:v]", fps_norm=fps_norm, tail_pad_s=tail_pad,
                 out_fps=out_fps if tail_pad > 0 else None,
+                scale_norm=scale_norm,
             )
             return RetimeDecision(
                 mode="filter", graph=graph, label=label,

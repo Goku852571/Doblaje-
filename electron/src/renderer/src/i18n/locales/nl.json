@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} kan geen referentieaudio gebruiken en deze opgeslagen stem dus niet opnieuw maken uit het voorbeeld. Kies een engine die stemklonen ondersteunt, zoals OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Script kopiëren (JSON)",
+    "script_json_copied": "Script naar het klembord gekopieerd",
+    "script_json_copy_failed": "Het script kon niet worden gekopieerd",
+    "preview_voices": "Stemmen (nasynchronisatie)",
+    "preview_background": "Achtergrondgeluid",
+    "preview_mix_hint": "Alleen voorvertoning: deze regelaars gelden voor nagesynchroniseerde sporen, niet voor originele audio of exports.",
+    "preview_mix_failed": "De voorbeeldsporen konden niet worden afgespeeld. Controleer of achtergrondscheiding beschikbaar is en probeer opnieuw.",
+    "script_json_button": "Script / JSON",
+    "script_json_export": "Origineel script exporteren (JSON)",
+    "script_json_help": "Exporteer de herkende dialoog, vul translation voor elk segment in en laad het JSON-bestand voor de gekozen doeltaal. Behoud IDs, originele tekst, tijden en taalcodes. SRT, VTT en TXT worden ook ondersteund.",
+    "script_json_invalid": "Ongeldig JSON-script. Controleer talen, IDs, originele tekst en tijden en vertaal alle segmenten.",
     "timing_label": "Timing",
     "timing_concise": "Bondig",
     "timing_stretch_video": "Video uitrekken",

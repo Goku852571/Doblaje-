@@ -945,3 +945,40 @@ def test_subprocess_engine_still_speaks_the_requested_text(tmp_path, monkeypatch
     engine.generate(object.__new__(engine), "Say this.", ref_audio=path, ref_text=ref_text)
 
     assert sent["text"] == "Say this."
+
+
+def test_long_reference_window_snaps_to_silence_instead_of_cutting_speech(
+    tmp_path, monkeypatch, no_prompt_disk_cache
+):
+    """Splitting blindly at 15.0s mid-word creates boundary noise at generation start."""
+    import services.asr_backend as ab
+
+    # Construct 22s waveform: continuous speech [0..13.2s], silence [13.2..13.8s],
+    # and continuous speech across the nominal 15.0s split [13.8..22.0s].
+    samples = torch.full((int(22 * SR),), 0.1)
+    samples[int(13.2 * SR) : int(13.8 * SR)] = 0.0
+    path = tmp_path / "speech_across_15s.wav"
+    sf.write(path, samples.numpy(), SR)
+
+    captured = []
+
+    def _transcribe(clip_path):
+        data, _ = sf.read(clip_path, dtype="float32")
+        captured.append(data)
+        return "window zero words" if len(captured) == 1 else "window one"
+
+    monkeypatch.setattr(ab, "transcribe_reference", _transcribe)
+    monkeypatch.setattr(_tts(), "_reference_asr_identity", lambda: "snap-test")
+
+    selected = _tts()._omnivoice_installed_passage(str(path))
+    assert selected is not None
+    wav_path, _text = selected
+    try:
+        win0 = captured[0]
+        # Window 0 must snap back into the silence valley (<=13.8s) instead of 15.0s,
+        # and its trailing edge must be near-zero (not active speech amplitude 0.1).
+        assert len(win0) <= 14 * SR
+        assert float(abs(win0[-1])) < 0.01
+    finally:
+        if os.path.exists(wav_path):
+            os.remove(wav_path)

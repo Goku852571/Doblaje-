@@ -1,6 +1,9 @@
+import { saveLocalFile } from '@/lib/local-export';
+import { exportScriptJson, importScriptJson } from './script-json';
 import { readTextFile } from '@shared/utils/readTextFile';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangleIcon, ClipboardPasteIcon, FileTextIcon, XIcon } from 'lucide-react';
+import { AlertTriangleIcon, ClipboardPasteIcon, CopyIcon, FileTextIcon, XIcon } from 'lucide-react';
+import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,12 +20,21 @@ const PREVIEW_LIMIT = 120;
 
 interface PasteTranslationProps {
   segments: DubSegment[];
+  sourceLanguage: string;
+  targetLanguage: string;
   disabled?: boolean;
   onApply: (rows: PasteTranslationRow[]) => void;
   onClose: () => void;
 }
 
-export function PasteTranslation({ segments, disabled, onApply, onClose }: PasteTranslationProps) {
+export function PasteTranslation({
+  segments,
+  sourceLanguage,
+  targetLanguage,
+  disabled,
+  onApply,
+  onClose,
+}: PasteTranslationProps) {
   const { t } = useTranslation();
   const fileInput = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
@@ -30,10 +42,14 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
   const [parsing, setParsing] = useState(false);
   const [parseFailed, setParseFailed] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const [exportFailed, setExportFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [jsonFile, setJsonFile] = useState(false);
+  const isJson = jsonFile || /^[\s\uFEFF]*\{/.test(text);
   const mode = useMemo(() => detectPasteMode(text), [text]);
 
   useEffect(() => {
-    if (mode !== 'timestamped' || !text.trim()) {
+    if (isJson || mode !== 'timestamped' || !text.trim()) {
       setCues(null);
       setParsing(false);
       setParseFailed(false);
@@ -64,18 +80,48 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [mode, text]);
+  }, [isJson, mode, text]);
+
+  const jsonResult = useMemo(() => {
+    if (!isJson) return null;
+    try {
+      return {
+        rows: importScriptJson(
+          text.replace(/^\uFEFF/, ''),
+          segments,
+          sourceLanguage,
+          targetLanguage,
+        ),
+        error: false,
+      };
+    } catch {
+      return { rows: [], error: true };
+    }
+  }, [isJson, text, segments, sourceLanguage, targetLanguage]);
 
   const plan = useMemo(() => {
+    if (jsonResult)
+      return jsonResult.error
+        ? null
+        : {
+            rows: jsonResult.rows,
+            sourceCount: jsonResult.rows.filter((r) => r.matched).length,
+            matchedCount: jsonResult.rows.filter((r) => r.matched).length,
+            unmatchedCount: jsonResult.rows.filter((r) => !r.matched).length,
+            unusedCount: 0,
+          };
     if (!text.trim() || (mode === 'timestamped' && cues === null)) return null;
     return buildPastePlan(text, segments, { mode, cues: cues || [] });
-  }, [cues, mode, segments, text]);
+  }, [cues, mode, segments, text, jsonResult]);
 
   const readFile = (file?: File) => {
-    if (!file) return;
+    if (!file || disabled) return;
     setReadFailed(false);
     void readTextFile(file)
-      .then(setText)
+      .then((contents) => {
+        setJsonFile(file.name.toLowerCase().endsWith('.json'));
+        setText(contents);
+      })
       .catch(() => setReadFailed(true));
   };
 
@@ -86,9 +132,9 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
           <ClipboardPasteIcon className="size-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-medium">{t('dub.paste_translation_title')}</h2>
+          <h2 className="text-sm font-medium">{t('dub.script_json_button')}</h2>
           <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-            {t('dub.paste_translation_desc')}
+            {t('dub.script_json_help')}
           </p>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label={t('common.close')} onClick={onClose}>
@@ -102,7 +148,7 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
           value={text}
           disabled={disabled}
           className="min-h-32 resize-y bg-background/50 leading-6"
-          aria-label={t('dub.paste_translation_title')}
+          aria-label={t('dub.script_json_button')}
           placeholder={t('dub.paste_translation_placeholder')}
           onChange={(event) => setText(event.target.value)}
           onDrop={(event) => {
@@ -113,10 +159,51 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
           }}
         />
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled || saving}
+            onClick={async () => {
+              setSaving(true);
+              setExportFailed(false);
+              try {
+                await saveLocalFile(
+                  new Blob([exportScriptJson(segments, sourceLanguage, targetLanguage)], {
+                    type: 'application/json',
+                  }),
+                  'voicestudio-script.json',
+                );
+              } catch {
+                setExportFailed(true);
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            {t('dub.script_json_export')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(
+                  exportScriptJson(segments, sourceLanguage, targetLanguage),
+                );
+                toast.success(t('dub.script_json_copied'));
+              } catch {
+                toast.error(t('dub.script_json_copy_failed'));
+              }
+            }}
+          >
+            <CopyIcon />
+            {t('dub.script_json_copy')}
+          </Button>
           <input
             ref={fileInput}
             type="file"
-            accept=".srt,.vtt,.txt,text/plain"
+            accept=".json,.srt,.vtt,.txt,application/json,text/plain"
             className="sr-only"
             onChange={(event) => {
               readFile(event.target.files?.[0]);
@@ -132,7 +219,7 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
             <FileTextIcon />
             {t('dub.paste_translation_load_file')}
           </Button>
-          {text.trim() && (
+          {text.trim() && !isJson && (
             <span className="rounded-full border border-border/60 bg-muted/30 px-2.5 py-1 text-xs text-muted-foreground">
               {t(`dub.paste_translation_mode_${mode}`)}
             </span>
@@ -151,6 +238,13 @@ export function PasteTranslation({ segments, disabled, onApply, onClose }: Paste
           <p role="alert" className="flex items-center gap-2 text-xs text-destructive">
             <AlertTriangleIcon className="size-3.5" />
             {t('dub.paste_translation_none_matched')}
+          </p>
+        )}
+        {(jsonResult?.error || exportFailed) && (
+          <p role="alert" className="text-xs text-destructive">
+            {t(
+              jsonResult?.error ? 'dub.script_json_invalid' : 'voice_profile.persona_export_failed',
+            )}
           </p>
         )}
         {readFailed && (

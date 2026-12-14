@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} tidak dapat menggunakan audio referensi, sehingga tidak dapat membuat ulang suara tersimpan ini dari sampelnya. Beralihlah ke mesin yang mendukung kloning suara, seperti OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Salin naskah (JSON)",
+    "script_json_copied": "Naskah disalin ke papan klip",
+    "script_json_copy_failed": "Tidak dapat menyalin naskah",
+    "preview_voices": "Suara (sulih suara)",
+    "preview_background": "Suara latar",
+    "preview_mix_hint": "Hanya pratinjau: kontrol ini berlaku untuk trek sulih suara, bukan audio asli atau ekspor.",
+    "preview_mix_failed": "Trek pratinjau tidak dapat diputar. Pastikan pemisahan latar tersedia lalu coba lagi.",
+    "script_json_button": "Naskah / JSON",
+    "script_json_export": "Ekspor naskah asli (JSON)",
+    "script_json_help": "Ekspor dialog yang terdeteksi, isi translation pada setiap segmen, lalu muat JSON untuk bahasa tujuan yang dipilih. Pertahankan ID, teks asli, waktu dan kode bahasa. SRT, VTT dan TXT juga didukung.",
+    "script_json_invalid": "Naskah JSON tidak valid. Periksa bahasa, ID, teks asli dan waktu, lalu terjemahkan semua segmen.",
     "timing_label": "Pengaturan waktu",
     "timing_concise": "Ringkas",
     "timing_stretch_video": "Perpanjang video",

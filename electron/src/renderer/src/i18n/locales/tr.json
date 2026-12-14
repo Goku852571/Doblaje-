@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} referans ses kullanamadığı için kayıtlı bu sesi örneğinden yeniden oluşturamaz. OmniVoice gibi ses klonlamayı destekleyen bir motora geçin."
   },
   "dub": {
+    "script_json_copy": "Senaryoyu kopyala (JSON)",
+    "script_json_copied": "Senaryo panoya kopyalandı",
+    "script_json_copy_failed": "Senaryo kopyalanamadı",
+    "preview_voices": "Sesler (dublaj)",
+    "preview_background": "Arka plan sesi",
+    "preview_mix_hint": "Yalnızca önizleme: bu kontroller dublaj parçalarına uygulanır, özgün sesi veya dışa aktarmaları etkilemez.",
+    "preview_mix_failed": "Önizleme ses parçaları oynatılamadı. Arka plan ayırmanın kullanılabilir olduğunu kontrol edip tekrar deneyin.",
+    "script_json_button": "Senaryo / JSON",
+    "script_json_export": "Özgün senaryoyu dışa aktar (JSON)",
+    "script_json_help": "Algılanan diyaloğu dışa aktarın, her bölümün translation alanını doldurun ve seçilen hedef dil için JSON dosyasını yükleyin. Kimlikleri, özgün metni, zamanları ve dil kodlarını koruyun. SRT, VTT ve TXT de desteklenir.",
+    "script_json_invalid": "Geçersiz JSON senaryosu. Dilleri, kimlikleri, özgün metni ve zamanları kontrol edin ve tüm bölümleri çevirin.",
     "timing_label": "Zamanlama",
     "timing_concise": "Kısa",
     "timing_stretch_video": "Videoyu uzat",

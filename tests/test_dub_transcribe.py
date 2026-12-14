@@ -344,6 +344,98 @@ def test_transcribe_chunk_failure_uses_stable_public_metadata(
     assert "/home/alice/private-audio.wav" not in caplog.text
 
 
+@pytest.mark.parametrize("failure", ["timeout", "exception", "transient", "silence"])
+@pytest.mark.parametrize("failed_chunk", [2, 3])
+def test_partial_transcript_is_never_published(tmp_path, monkeypatch, failure, failed_chunk):
+    """Speech before a failed middle/final chunk is not a complete transcript."""
+    import asyncio
+    from api.routers import dub_core as dc
+    from services.asr_backend import ASRTimeoutError
+
+    job_id = "t_partial_transcript"
+    audio = tmp_path / "audio.wav"
+    _make_wav(audio, seconds=3.0)
+    previous = [{"id": "old", "start": 0.0, "end": 0.8, "text": "Previous transcript"}]
+    job = {
+        "audio_path": str(audio), "vocals_path": None, "scene_cuts": [],
+        "duration": 3.0, "segments": previous, "dubbed_tracks": {},
+    }
+    dc._dub_jobs[job_id] = job
+
+    class _PartialASR:
+        id = "fake"
+        calls = 0
+
+        def ensure_loaded(self):
+            pass
+
+        def transcribe(self, path, *, word_timestamps=True):
+            self.calls += 1
+            if ((failure == "exception" and self.calls >= failed_chunk)
+                    or (failure == "transient" and self.calls == failed_chunk)):
+                raise RuntimeError("private ASR diagnostic")
+            if failure == "silence" and self.calls == failed_chunk:
+                return {"chunks": [], "segments": [], "language": "en"}
+            return {"chunks": [{"text": "A complete spoken sentence.", "timestamp": (0.0, 0.8)}],
+                    "segments": [], "language": "en"}
+
+        def unload(self):
+            pass
+
+    backend = _PartialASR()
+    real_guard = dc.run_transcribe_guarded
+    guarded_calls = 0
+
+    async def guarded(executor, fn, **kwargs):
+        nonlocal guarded_calls
+        guarded_calls += 1
+        if failure == "timeout" and guarded_calls == failed_chunk:
+            raise ASRTimeoutError("private timeout diagnostic")
+        return await real_guard(executor, fn, **kwargs)
+
+    diarize = MagicMock(return_value=(None, "NO_TOKEN"))
+    save = MagicMock()
+    monkeypatch.setattr(dc, "run_transcribe_guarded", guarded)
+    monkeypatch.setattr(dc, "TRANSCRIBE_CHUNK_S", 1.0)
+    monkeypatch.setattr(dc, "offload_tts_for_asr", lambda *a, **k: None)
+    monkeypatch.setattr(dc, "restore_tts_after_asr", lambda: None)
+    monkeypatch.setattr(dc, "_diarization_pipeline_checked", diarize)
+    monkeypatch.setattr(dc, "_save_job", save)
+    monkeypatch.setattr("services.asr_backend.get_active_asr_backend", lambda **kw: backend)
+
+    async def collect():
+        response = await dc.dub_transcribe_stream(job_id)
+        parts = []
+        async for chunk in response.body_iterator:
+            parts.append(chunk.decode() if isinstance(chunk, bytes) else str(chunk))
+        return "".join(parts)
+
+    try:
+        body = asyncio.run(collect())
+        assert "event: segments" in body, "The regression requires successful speech before failure"
+        if failure in {"transient", "silence"}:
+            # A retry that succeeds, or a legitimately silent chunk, is not
+            # an incomplete pass and must still publish normally.
+            assert "event: final" in body, body
+            assert "event: error" not in body
+            assert job.get("transcription_complete")
+            save.assert_called_once()
+            return
+        expected_code = "transcription_timeout" if failure == "timeout" else "transcription_failed"
+        assert f'"code": "{expected_code}"' in body, body
+        assert '"retryable": true' in body
+        assert "event: final" not in body
+        assert body.rfind("event: done") > body.rfind("event: error") >= 0
+        assert not job.get("transcription_complete")
+        assert job["segments"] == previous
+        diarize.assert_not_called()
+        save.assert_not_called()
+        assert "private ASR diagnostic" not in body
+        assert "private timeout diagnostic" not in body
+    finally:
+        dc._dub_jobs.pop(job_id, None)
+
+
 def test_transcribe_chunk_oom_has_one_actionable_public_message(
     tmp_path, monkeypatch
 ):

@@ -75,6 +75,7 @@ import {
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Slider } from '@/components/ui/slider';
 import { VideoPlayer } from '@/components/video-player';
 import { WaveformPlayer } from '@/components/waveform-player';
 import {
@@ -92,6 +93,9 @@ import { useReviewMode } from '@/hooks/use-review-mode';
 import { apiFetch, apiJson, apiPath, describeError, isAbortError } from '@/lib/api/client';
 import { createObjectUrl, revokeObjectUrl } from '@/lib/audio/object-url';
 import { requestPlaybackSeek } from '@/lib/audio/playback-clock';
+import { useAecEnabled } from '@/lib/store/dictation-settings';
+import { publishFarEnd } from '@shared/utils/aec/farEndBus';
+import { buildAntiAliasChain, resampleInterleavedFrame } from '@shared/utils/aec/micCapture';
 import { beginAppActivity } from '@/lib/app-activity';
 import { LANG_CODES } from '@shared/utils/languages';
 import { cn } from '@/lib/utils';
@@ -142,6 +146,7 @@ import {
 
 const DEFAULT_TRANSLATION_AGENT_KEY = 'voicestudio.defaultTranslationAgent';
 const LIVE_PREVIEW_KEY = 'voicestudio.dubLivePreview';
+const PREVIEW_VOLUMES_KEY = 'voicestudio.dubPreviewVolumes';
 const targetOptions = LANG_CODES.map((item) => item.label);
 const sentenceEnd = /[.!?\u3002\uff01\uff1f]/;
 
@@ -212,6 +217,7 @@ export function fingerprintRevision(values?: Record<string, string>) {
 export function DubPage() {
   const { t, i18n } = useTranslation();
   const reviewMode = useReviewMode();
+  const aecEnabled = useAecEnabled();
   const session = useDubSession();
   const cancelling = useDubCancelling();
   const editHistory = useDubEditHistory();
@@ -268,6 +274,51 @@ export function DubPage() {
   const [dismissedCheckpoints, setDismissedCheckpoints] = useState<Set<string>>(() => new Set());
   const segmentPreviewAbort = useRef<AbortController | null>(null);
   const previewPlayer = useRef<MediaPlayerInstance>(null);
+  const [previewVolumes, setPreviewVolumes] = useState(() => {
+    const defaults = { voices: 100, background: 100 };
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREVIEW_VOLUMES_KEY) || 'null');
+      for (const key of ['voices', 'background'] as const) {
+        const value = saved?.[key];
+        if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 200)
+          defaults[key] = value;
+      }
+    } catch {
+      /* Invalid or unavailable storage uses unity gain. */
+    }
+    return defaults;
+  });
+  const [previewMedia, setPreviewMedia] = useState<HTMLMediaElement | null>(null);
+  const previewBed = useRef<HTMLAudioElement>(null);
+  const previewAudio = useRef<{
+    context: AudioContext;
+    nodes: Map<HTMLMediaElement, { source: MediaElementAudioSourceNode; gain: GainNode }>;
+    closeTimer?: ReturnType<typeof setTimeout>;
+    referenceReady?: Promise<void>;
+  } | null>(null);
+  const previewLevels = useRef(previewVolumes);
+  previewLevels.current = previewVolumes;
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREVIEW_VOLUMES_KEY, JSON.stringify(previewVolumes));
+    } catch {
+      /* Playback still works when storage is unavailable. */
+    }
+  }, [previewVolumes]);
+  // StrictMode replays effect setup on the same element. Keep its one permitted
+  // MediaElementSource until a real unmount, then release the AudioContext.
+  useEffect(() => {
+    if (previewAudio.current?.closeTimer) clearTimeout(previewAudio.current.closeTimer);
+    return () => {
+      const graph = previewAudio.current;
+      if (graph)
+        graph.closeTimer = setTimeout(() => {
+          void graph.context.close();
+          graph.nodes.clear();
+          if (previewAudio.current === graph) previewAudio.current = null;
+        }, 0);
+    };
+  }, []);
   const previewHandoff = useRef<{ time: number; play: boolean } | null>(null);
   const warmedPreviewUrls = useRef(new Set<string>());
   const [preparingPreviews, setPreparingPreviews] = useState<Set<string>>(() => new Set());
@@ -479,7 +530,7 @@ export function DubPage() {
             const revision = fingerprintRevision(session.fingerprintsByLang?.[track]);
             return {
               track,
-              path: `/dub/preview-video/${job}?mix=surgical2&lang=${encodeURIComponent(track)}${revision ? `&v=${revision}` : ''}`,
+              path: `/dub/preview-video/${job}?mix=surgical2&preserve_bg=false&lang=${encodeURIComponent(track)}${revision ? `&v=${revision}` : ''}`,
             };
           })
         : [],
@@ -491,12 +542,12 @@ export function DubPage() {
         ? apiPath(
             preview === 'original'
               ? `/dub/audio/${job}`
-              : `/dub/download-audio/${job}?lang=${encodeURIComponent(preview)}`,
+              : `/dub/preview-stem/${job}/voices?lang=${encodeURIComponent(preview)}${previewRevision ? `&v=${previewRevision}` : ''}`,
           )
         : apiPath(
             preview === 'original'
               ? `/dub/media/${job}`
-              : `/dub/preview-video/${job}?mix=surgical2&lang=${encodeURIComponent(preview)}${previewRevision ? `&v=${previewRevision}` : ''}`,
+              : `/dub/preview-video/${job}?mix=surgical2&preserve_bg=false&lang=${encodeURIComponent(preview)}${previewRevision ? `&v=${previewRevision}` : ''}`,
           ),
     [job, preview, previewRevision, session.inputType],
   );
@@ -510,25 +561,209 @@ export function DubPage() {
         : { src: source, type: 'video/mp4' as const },
     [preview, session.filename, source],
   );
-  const switchPreview = useCallback((next: string) => {
-    const player = previewPlayer.current;
-    previewHandoff.current = player
-      ? {
-          time: Number.isFinite(player.currentTime) ? player.currentTime : 0,
-          play: !player.paused,
+  const dubbedPreview = preview !== 'original';
+  const previewBedSource = dubbedPreview
+    ? apiPath(
+        `/dub/preview-stem/${job}/background?lang=${encodeURIComponent(preview)}${previewRevision ? `&v=${previewRevision}` : ''}`,
+      )
+    : '';
+  // Preview-only gains. A future export integration belongs at the export
+  // request boundary; never copy these values into segments or export options.
+  useEffect(() => {
+    if (!previewMedia || !session.jobId || ['idle', 'preparing'].includes(session.phase)) return;
+    const bed = previewBed.current;
+    let graph = previewAudio.current;
+    if (!graph) {
+      graph = { context: new AudioContext(), nodes: new Map() };
+      previewAudio.current = graph;
+    }
+    const { context, nodes } = graph;
+    const connect = (media: HTMLMediaElement) => {
+      let entry = nodes.get(media);
+      if (!entry) {
+        const input = context.createMediaElementSource(media);
+        const gain = context.createGain();
+        input.connect(gain);
+        gain.connect(context.destination);
+        entry = { source: input, gain };
+        nodes.set(media, entry);
+      }
+      return entry.gain;
+    };
+    const voiceGain = connect(previewMedia);
+    const bedGain = bed ? connect(bed) : null;
+    const apply = () => {
+      const levels = previewLevels.current;
+      // Native volume is limited to [0,1]; the graph supplies the 100–200% boost.
+      voiceGain.gain.value = dubbedPreview ? Math.max(1, levels.voices / 100) : 1;
+      if (bedGain) bedGain.gain.value = previewMedia.muted ? 0 : levels.background / 100;
+    };
+    const align = () => {
+      if (!bed) return;
+      bed.playbackRate = previewMedia.playbackRate;
+      if (
+        Number.isFinite(previewMedia.currentTime) &&
+        Math.abs(bed.currentTime - previewMedia.currentTime) > 0.08
+      )
+        bed.currentTime = previewMedia.currentTime;
+    };
+    const pause = () => bed?.pause();
+    let disposed = false;
+    let detachReference = () => {};
+    // Own the single MediaElementSource, including the existing opt-in AEC
+    // reference. Tapping either media element again would silence playback.
+    if (aecEnabled) {
+      graph.referenceReady ??= context.audioWorklet.addModule('/aec-worklet.js');
+      void graph.referenceReady
+        .then(() => {
+          if (disposed) return;
+          const node = new AudioWorkletNode(context, 'aec-frame-emitter', {
+            processorOptions: {
+              frameSize: Math.round((320 * context.sampleRate) / 16000),
+              channels: 1,
+            },
+          });
+          const filters = context.sampleRate > 16000 ? buildAntiAliasChain(context, 16000) : [];
+          const chain = [...filters, node];
+          for (let index = 0; index < chain.length - 1; index++)
+            chain[index].connect(chain[index + 1]);
+          const input = chain[0];
+          voiceGain.connect(input);
+          bedGain?.connect(input);
+          node.port.onmessage = (event) =>
+            publishFarEnd(resampleInterleavedFrame(event.data, context.sampleRate, 16000, 1));
+          detachReference = () => {
+            node.port.onmessage = null;
+            voiceGain.disconnect(input);
+            bedGain?.disconnect(input);
+            for (const entry of chain) entry.disconnect();
+          };
+        })
+        .catch(() => {
+          /* AEC failure must not silence preview playback. */
+        });
+    }
+    const play = () => {
+      apply();
+      align();
+      void context.resume().catch(() => {});
+      if (bed && !previewMedia.paused && !previewMedia.seeking)
+        void bed.play().catch((error: unknown) => {
+          if (!disposed && !isAbortError(error)) {
+            previewMedia.pause();
+            toast.error(t('dub.preview_mix_failed'));
+          }
+        });
+    };
+    const fail = () => {
+      previewMedia.pause();
+      pause();
+      toast.error(t('dub.preview_mix_failed'));
+    };
+    let resumeAfterBuffer = false;
+    const bedWaiting = () => {
+      if (!previewMedia.paused) {
+        resumeAfterBuffer = true;
+        previewMedia.pause();
+      }
+    };
+    const seeked = () => {
+      align();
+      if (resumeAfterBuffer) {
+        resumeAfterBuffer = false;
+        void previewMedia.play().catch(() => {});
+      } else if (!previewMedia.paused) play();
+    };
+    const events = {
+      play,
+      playing: play,
+      pause,
+      ended: pause,
+      waiting: pause,
+      seeking: pause,
+      seeked,
+      timeupdate: align,
+      ratechange: align,
+      volumechange: apply,
+    };
+    for (const [event, listener] of Object.entries(events))
+      previewMedia.addEventListener(event, listener);
+    bed?.addEventListener('canplay', seeked);
+    bed?.addEventListener('error', fail);
+    bed?.addEventListener('waiting', bedWaiting);
+    apply();
+    if (!previewMedia.paused) play();
+    return () => {
+      disposed = true;
+      detachReference();
+      pause();
+      for (const [event, listener] of Object.entries(events))
+        previewMedia.removeEventListener(event, listener);
+      bed?.removeEventListener('canplay', seeked);
+      bed?.removeEventListener('error', fail);
+      bed?.removeEventListener('waiting', bedWaiting);
+      voiceGain.gain.value = 1;
+      // A provider remount must not retain its old audible graph or media.
+      for (const [element, entry] of nodes) {
+        if (element !== previewMedia && element !== bed) {
+          entry.source.disconnect();
+          entry.gain.disconnect();
+          nodes.delete(element);
         }
-      : null;
-    setPreview(next);
-  }, []);
+      }
+    };
+  }, [
+    previewMedia,
+    source,
+    previewBedSource,
+    dubbedPreview,
+    session.jobId,
+    session.phase,
+    aecEnabled,
+    t,
+  ]);
+  const applyPreviewVolumes = useCallback(() => {
+    const player = previewPlayer.current;
+    if (!player) return;
+    const levels = previewLevels.current;
+    player.volume = dubbedPreview ? Math.min(1, levels.voices / 100) : 1;
+    const graph = previewAudio.current;
+    const media =
+      player.provider && 'media' in player.provider
+        ? (player.provider.media as HTMLMediaElement)
+        : null;
+    const voiceGain = media && graph?.nodes.get(media)?.gain;
+    if (voiceGain) voiceGain.gain.value = dubbedPreview ? Math.max(1, levels.voices / 100) : 1;
+    const bedGain = previewBed.current && graph?.nodes.get(previewBed.current)?.gain;
+    if (bedGain) bedGain.gain.value = player.muted ? 0 : levels.background / 100;
+  }, [dubbedPreview]);
+  useEffect(applyPreviewVolumes, [applyPreviewVolumes, previewVolumes, previewMedia, source]);
+  const switchPreview = useCallback(
+    (next: string) => {
+      const player = previewPlayer.current;
+      previewHandoff.current = player
+        ? {
+            time: Number.isFinite(player.currentTime) ? player.currentTime : 0,
+            play: !player.paused,
+          }
+        : null;
+      applyPreviewVolumes();
+      setPreview(next);
+    },
+    [applyPreviewVolumes],
+  );
   const restorePreviewPosition = useCallback(() => {
     const player = previewPlayer.current;
+    if (player?.provider && 'media' in player.provider)
+      setPreviewMedia(player.provider.media as HTMLMediaElement);
+    applyPreviewVolumes();
     const handoff = previewHandoff.current;
     if (!player || !handoff) return;
     previewHandoff.current = null;
     const duration = Number.isFinite(player.duration) ? player.duration : handoff.time;
     player.currentTime = Math.max(0, Math.min(handoff.time, duration));
     if (handoff.play) void player.play().catch(() => {});
-  }, []);
+  }, [applyPreviewVolumes]);
   const stage = session.agentPass
     ? session.agentPass.stage === 'measuring'
       ? 'dub.agent_measuring'
@@ -1091,7 +1326,11 @@ export function DubPage() {
                   aria-label={removeSourceLabel}
                   disabled={!sourceRemovable}
                   onClick={() => {
-                    if (session.recovery || session.segments.length > 0 || editHistory.undoDepth > 0)
+                    if (
+                      session.recovery ||
+                      session.segments.length > 0 ||
+                      editHistory.undoDepth > 0
+                    )
                       setRemoveVideoOpen(true);
                     else void removeVideo();
                   }}
@@ -1218,7 +1457,7 @@ export function DubPage() {
             )}
           </section>
           {session.jobId && !['idle', 'preparing'].includes(session.phase) && (
-            <section className="-mt-1 space-y-3 rounded-xl rounded-t-md border border-border/60 bg-muted/15 p-3">
+            <section className="@container/preview -mt-1 space-y-3 rounded-xl rounded-t-md border border-border/60 bg-muted/15 p-3">
               <h2 className="flex items-center gap-2 text-sm font-medium">
                 <PlayIcon className="size-4 text-muted-foreground" />
                 {t('dub.preview')}
@@ -1230,6 +1469,8 @@ export function DubPage() {
                   compact
                   showWaveform={false}
                   playerRef={previewPlayer}
+                  externalAudio
+                  crossOrigin="anonymous"
                   onCanPlay={restorePreviewPosition}
                 />
               ) : (
@@ -1239,6 +1480,8 @@ export function DubPage() {
                   load="visible"
                   poster={apiPath(`/dub/thumb/${job}`)}
                   playerRef={previewPlayer}
+                  externalAudio
+                  crossOrigin="anonymous"
                   onCanPlay={restorePreviewPosition}
                 />
               )}
@@ -1248,6 +1491,7 @@ export function DubPage() {
                   className="min-w-0 flex-1"
                   variant={preview === 'original' ? 'secondary' : 'ghost'}
                   aria-pressed={preview === 'original'}
+                  disabled={busy || Boolean(session.recovery)}
                   onClick={() => switchPreview('original')}
                 >
                   {t('dub.original_audio')}
@@ -1259,6 +1503,7 @@ export function DubPage() {
                     className="min-w-0 flex-1"
                     variant={preview === track ? 'secondary' : 'ghost'}
                     aria-pressed={preview === track}
+                    disabled={busy || Boolean(session.recovery)}
                     onClick={() => switchPreview(track)}
                   >
                     {preparingPreviews.has(track) && (
@@ -1271,6 +1516,56 @@ export function DubPage() {
                   </Button>
                 ))}
               </div>
+              {session.tracks.length > 0 && (
+                <>
+                  <div className="grid min-w-0 grid-cols-1 gap-3 @min-[28rem]/preview:grid-cols-2">
+                    {(['voices', 'background'] as const).map((channel) => {
+                      const label = t(
+                        channel === 'voices' ? 'dub.preview_voices' : 'dub.preview_background',
+                      );
+                      const percentage = new Intl.NumberFormat(i18n.language, {
+                        style: 'percent',
+                      }).format(previewVolumes[channel] / 100);
+                      return (
+                        <div
+                          key={channel}
+                          className="min-w-0 space-y-2 rounded-lg bg-background/35 p-2 focus-within:ring-1 focus-within:ring-ring"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="min-w-0 break-words">{label}</span>
+                            <span className="shrink-0 tabular-nums">{percentage}</span>
+                          </div>
+                          <Slider
+                            min={0}
+                            max={200}
+                            step={1}
+                            value={[previewVolumes[channel]]}
+                            disabled={busy || Boolean(session.recovery)}
+                            thumbProps={{ 'aria-label': label, 'aria-valuetext': percentage }}
+                            onValueChange={(value) => {
+                              const next = Array.isArray(value) ? value[0] : value;
+                              const levels = { ...previewLevels.current, [channel]: next };
+                              previewLevels.current = levels;
+                              setPreviewVolumes(levels);
+                              applyPreviewVolumes();
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('dub.preview_mix_hint')}</p>
+                </>
+              )}
+              {dubbedPreview && (
+                <audio
+                  ref={previewBed}
+                  src={previewBedSource}
+                  crossOrigin="anonymous"
+                  preload="auto"
+                  hidden
+                />
+              )}
               {segmentPreview && (
                 <div className="space-y-2 border-t border-border/50 pt-3">
                   <div className="flex items-center gap-2 text-xs font-medium">
@@ -1989,15 +2284,15 @@ export function DubPage() {
                       variant={pasteTranslationOpen ? 'secondary' : 'ghost'}
                       disabled={busy || Boolean(session.recovery) || !code}
                       aria-expanded={pasteTranslationOpen}
-                      aria-label={t('dub.paste_translation_btn')}
-                      title={t('dub.paste_translation_btn')}
+                      aria-label={t('dub.script_json_button')}
+                      title={t('dub.script_json_button')}
                       onClick={() => {
                         setPasteTranslationOpen((open) => !open);
                         setGlossaryOpen(false);
                       }}
                     >
                       <ClipboardPasteIcon />
-                      <span className="hidden @5xl:inline">{t('dub.paste_translation_btn')}</span>
+                      <span>{t('dub.script_json_button')}</span>
                     </Button>
                     <Button
                       size="sm"
@@ -2183,6 +2478,8 @@ export function DubPage() {
               {pasteTranslationOpen && code && session.segments.length > 0 && (
                 <PasteTranslation
                   segments={session.segments}
+                  sourceLanguage={session.sourceLang || session.sourceLanguage || 'auto'}
+                  targetLanguage={code}
                   disabled={busy || Boolean(session.recovery)}
                   onClose={() => setPasteTranslationOpen(false)}
                   onApply={(rows) => applyDubTranslationRows(code, rows)}

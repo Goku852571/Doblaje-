@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} 無法使用參考音訊，因此不能用樣本重新產生這個已儲存的聲音。請切換到支援聲音複製的引擎（例如 OmniVoice）。"
   },
   "dub": {
+    "script_json_copy": "複製腳本（JSON）",
+    "script_json_copied": "腳本已複製到剪貼簿",
+    "script_json_copy_failed": "無法複製腳本",
+    "preview_voices": "人聲（配音）",
+    "preview_background": "背景聲音",
+    "preview_mix_hint": "僅用於預覽：這些控制項只影響配音音軌，不影響原始音訊或匯出檔案。",
+    "preview_mix_failed": "無法播放預覽音軌。請確認背景分離可用，然後重試。",
+    "script_json_button": "腳本 / JSON",
+    "script_json_export": "匯出原始腳本 (JSON)",
+    "script_json_help": "匯出辨識的對話，填寫每個片段的 translation，再載入 JSON 並套用到所選目標語言。請保留 ID、原文、時間和語言代碼。也支援 SRT、VTT 和 TXT。",
+    "script_json_invalid": "JSON 腳本無效。請檢查語言、ID、原文和時間，並填寫所有片段的翻譯。",
     "timing_label": "時間匹配",
     "timing_concise": "精簡",
     "timing_stretch_video": "延長影片",

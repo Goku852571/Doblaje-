@@ -30,6 +30,8 @@ export interface WaveformPlayerProps {
   compact?: boolean;
   onEnded?: () => void;
   onCanPlay?: MediaPlayerProps['onCanPlay'];
+  externalAudio?: boolean;
+  crossOrigin?: MediaPlayerProps['crossOrigin'];
   playerRef?: React.RefObject<MediaPlayerInstance | null>;
   className?: string;
 }
@@ -59,6 +61,8 @@ export const WaveformPlayer = memo(function WaveformPlayer({
   compact = false,
   onEnded,
   onCanPlay,
+  externalAudio,
+  crossOrigin,
   playerRef: externalPlayerRef,
   className,
 }: WaveformPlayerProps) {
@@ -76,6 +80,8 @@ export const WaveformPlayer = memo(function WaveformPlayer({
       load="eager"
       onEnded={onEnded}
       onCanPlay={onCanPlay}
+      externalAudio={externalAudio}
+      crossOrigin={crossOrigin}
       className={cn(
         'flex min-w-0 items-center rounded-lg bg-muted/40',
         compact ? 'gap-2 px-2 py-1' : 'gap-3 px-3 py-2',

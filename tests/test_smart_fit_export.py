@@ -518,6 +518,56 @@ class TestRetimeExecutorIntegration:
         durs = _probe_stream_durations(decision.file_path)
         assert durs["video"] == pytest.approx(track_dur, abs=0.05)
 
+    @pytest.mark.parametrize("batched", [False, True])
+    def test_resolution_change_keeps_timeline_and_final_scene(self, tmp_path, batched):
+        """Decoder format changes must not reset trim/concat midway through a batch."""
+        pieces = []
+        for index, (size, color) in enumerate([("160x90", "red"), ("320x160", "blue")]):
+            piece = tmp_path / f"part{index}.ts"
+            subprocess.run(
+                [_FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                 f"color={color}:s={size}:r=25:d=4", "-c:v", "libx264",
+                 "-preset", "ultrafast", "-f", "mpegts", str(piece)],
+                check=True, capture_output=True, timeout=60,
+            )
+            pieces.append(piece)
+        source = tmp_path / "switch.mp4"
+        subprocess.run(
+            [_FFMPEG, "-v", "error", "-y", "-i",
+             "concat:" + "|".join(str(p) for p in pieces), "-c", "copy", str(source)],
+            check=True, capture_output=True,
+        )
+        plan = [
+            {"orig_start": 0., "orig_end": 2., "stretch_ratio": 1.5},
+            {"orig_start": 2., "orig_end": 6., "stretch_ratio": 1.25},
+            {"orig_start": 6., "orig_end": 8., "stretch_ratio": .75},
+        ]
+        output = tmp_path / "switch_retimed.mp4"
+        decision = asyncio.run(prepare_smart_fit_video(
+            job_id=None, ffmpeg=_FFMPEG, video_path=str(source), plan=plan,
+            orig_dur=8., track_dur=9.5, work_path=str(output),
+            single_pass_max=1 if batched else 48, batch_size=2,
+        ))
+        if decision.mode == "filter":
+            subprocess.run(
+                [_FFMPEG, "-v", "error", "-y", "-reinit_filter", "0", "-i", str(source),
+                 "-filter_complex", decision.graph, "-map", decision.label,
+                 "-c:v", "libx264", "-preset", "ultrafast", str(output)],
+                check=True, capture_output=True,
+            )
+        assert _probe_stream_durations(str(output))["video"] == pytest.approx(9.5, abs=.08)
+        # The format switch is at source 4 s -> output 5.5 s. Verify both sides,
+        # including the last scene, rather than accepting freeze-frame padding.
+        for at, channel in [(5., 0), (6., 2), (9., 2)]:
+            frame = subprocess.run(
+                [_FFMPEG, "-v", "error", "-ss", str(at), "-i", str(output),
+                 "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                 "-f", "rawvideo", "-"],
+                check=True, capture_output=True,
+            ).stdout
+            assert len(frame) == 3
+            assert frame[channel] > 180 and frame[2 if channel == 0 else 0] < 50
+
     def test_render_cleans_slices_on_failure(self, tmp_path):
         out_path = tmp_path / "broken.mp4"
         chunks = expand_retime_chunks(_PLAN, _ORIG_DUR)
@@ -622,3 +672,22 @@ class TestDownloadEndpointIntegration:
         res = client.get(f"/dub/srt/{job_id}", params={"lang": "de"})
         assert res.status_code == 200
         assert _last_cue_end_s(res.text) <= _EXPECTED_DUR + 0.05
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("route", ["download", "preview-video"])
+def test_retime_failure_never_publishes_unsynchronized_video(export_app, test_video, monkeypatch, route):
+    client, dc, tmp_path = export_app
+    job_id = _seed_retime_job(dc, tmp_path, test_video, _EXPECTED_DUR)
+    from api.routers import dub_export
+
+    async def fail(**kwargs):
+        raise RetimeError("broken timeline", stage="encode")
+
+    monkeypatch.setattr(dub_export, "prepare_smart_fit_video", fail)
+    res = client.get(
+        f"/dub/{route}/{job_id}",
+        params={"lang": "de", "default_track": "de", "include_tracks": "de", "preserve_bg": 0},
+    )
+    assert res.status_code == 500, res.text[:500]
+    assert not list((tmp_path / "dub_jobs" / job_id / "exports").glob("*.mp4"))

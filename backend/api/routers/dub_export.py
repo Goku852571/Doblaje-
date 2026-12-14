@@ -9,7 +9,7 @@ import time
 import uuid
 import weakref
 from pathlib import Path, PureWindowsPath
-from typing import Optional
+from typing import Literal, Optional
 
 from core.config import DUB_DIR
 from core.http_headers import content_disposition
@@ -23,6 +23,7 @@ from services.ffmpeg_utils import (
     explain_ffmpeg_failure,
     find_ffmpeg,
     local_inputs_only,
+    probe_video_dimensions,
     run_ffmpeg,
 )
 from services.karaoke_ass import build_ass, scale_words
@@ -49,6 +50,7 @@ async def _preserved_background(job: dict, job_id: str, lang: str, *, prepare: b
 
     bed = _optional_dub_artifact(job.get("no_vocals_path"), job_id)
     source = _optional_dub_artifact(job.get("video_path"), job_id) or _optional_dub_artifact(job.get("audio_path"), job_id)
+    vocals = _optional_dub_artifact(job.get("vocals_path"), job_id)
     if not bed or not source:
         raise HTTPException(status_code=409, detail={"code": "dub_background_unavailable", "message": "Original audio and background separation are required"})
     track = (job.get("dubbed_tracks") or {}).get(lang) or {}
@@ -63,7 +65,11 @@ async def _preserved_background(job: dict, job_id: str, lang: str, *, prepare: b
     directory = os.path.join(_existing_job_dir_or_404(job_id), "exports")
     os.makedirs(directory, exist_ok=True)
     try:
-        return await surgical_background(source, bed, directory, segments, entry.get("plan") or [], float(entry.get("orig_duration") or job.get("duration") or 0))
+        return await surgical_background(
+            source, bed, directory, segments, entry.get("plan") or [],
+            float(entry.get("orig_duration") or job.get("duration") or 0),
+            vocals=vocals,
+        )
     except (ValueError, RuntimeError) as exc:
         # The client shows localized recovery guidance for this code; keep the
         # concrete cause in the log so a diagnostic bundle explains it.
@@ -499,6 +505,7 @@ def _ffmpeg_filter_escape(path: str) -> str:
 def _build_video_stretch_filter_graph(
     plan: list[dict], orig_dur: float, video_input_idx: int = 0,
     in_label: str | None = None,
+    scale_norm: str | None = None,
 ) -> tuple[str, str]:
     """Build an ffmpeg filter_complex graph that stretches the source video
     per-segment so each segment's visual duration matches a dub audio layout.
@@ -529,7 +536,7 @@ def _build_video_stretch_filter_graph(
     chunks = expand_retime_chunks(plan, orig_dur)
     if not chunks:
         return "", in_label or f"[{video_input_idx}:v]"
-    return build_chunk_filter_graph(chunks, in_label or f"[{video_input_idx}:v]")
+    return build_chunk_filter_graph(chunks, in_label or f"[{video_input_idx}:v]", scale_norm=scale_norm)
 
 
 def _video_stretch_plan_for(job: dict, lang_code: str) -> dict | None:
@@ -844,13 +851,11 @@ async def dub_download(
     # ── Smart Fit video retime (two-tier) ─────────────────────────────────
     # Tier 1 (≤48 chunks): single filter_complex graph inlined into the mux
     # command below. Tier 2: batched slice renders joined by the concat
-    # demuxer into an intermediate file, muxed as an extra input. Failures
-    # fall back to an un-retimed export with a structured warning rather
-    # than failing the whole download.
+    # demuxer into an intermediate file, muxed as an extra input. Refuse
+    # output on failure: fitted speech cannot accompany un-retimed pictures.
     retime_decision = None
-    retime_warning: "dict | None" = None
     smart_track_dur = 0.0
-    if retime_kind == "smart_fit" and retime_entry:
+    if retime_kind in {"smart_fit", "stretch_video"} and retime_entry:
         smart_orig_dur = float(retime_entry.get("orig_duration") or job.get("duration") or 0.0)
         smart_track_dur = float(
             retime_entry.get("total_duration")
@@ -883,16 +888,13 @@ async def dub_download(
         except Exception as e:
             if (isinstance(e, RetimeError) and e.stage == "aborted") or job.get("aborted"):
                 raise HTTPException(status_code=409, detail="Export aborted")
-            from core.failure import build_failure
-            retime_warning = build_failure(e, stage="video-retime", include_diagnostic=False)
-            job["last_export_warning"] = {"type": "video_retime_fallback", **retime_warning}
-            logger.exception(
-                "Smart Fit video retime failed for job %s — exporting "
-                "without per-segment retime",
-                log_safe(job_id),
-            )
+            logger.exception("Video retime failed for job %s", log_safe(job_id))
+            raise HTTPException(
+                status_code=500,
+                detail="Video timing could not be rendered. Retry the export or regenerate with Strict Slot.",
+            ) from e
 
-    cmd = [ffmpeg, "-i", video_path]
+    cmd = [ffmpeg, "-reinit_filter", "0", "-i", video_path]
     input_idx = 1
 
     retimed_idx = None
@@ -949,11 +951,16 @@ async def dub_download(
         _sub_filter = "ass" if sub_is_ass else "subtitles"
         filter_parts.append(f"{sub_src}{_sub_filter}='{esc}'[vsub]")
         video_map = "[vsub]"
-    if stretch_entry:
+    if stretch_entry and retime_decision is None:
+        scale_norm = None
+        dims = await probe_video_dimensions(video_path)
+        if dims:
+            scale_norm = f"{dims[0]}:{dims[1]}"
         orig_dur = float(stretch_entry.get("orig_duration") or job.get("duration") or 0.0)
         graph, vlabel = _build_video_stretch_filter_graph(
             stretch_entry["plan"], orig_dur, video_input_idx=0,
             in_label=video_map if video_map != "0:v:0" else None,
+            scale_norm=scale_norm,
         )
         if graph:
             filter_parts.append(graph)
@@ -1002,7 +1009,7 @@ async def dub_download(
     # re-encode; stream-copy is viable when nothing touches the video
     # filter chain — including the batched Smart Fit path, whose retimed
     # intermediate is already encoded with these exact settings.
-    if sub_path or stretch_entry or video_reencode:
+    if sub_path or (stretch_entry and retime_decision is None) or video_reencode:
         cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p"]
     else:
         cmd += ["-c:v", "copy"]
@@ -1077,23 +1084,14 @@ async def dub_download(
     safe_name = ''.join(c for c in base_name if c.isalnum() or c in '-_ ').strip() or 'output'
     dl_name = f"dubbed_{safe_name}_{stamp}.mp4"
 
-    # Structured warning surface for the Smart Fit fallback ladder: header is
-    # a fixed ASCII token (FileResponse headers must be latin-1 safe); the
-    # full build_failure payload is persisted on the job for the UI to read.
-    extra_headers = {}
-    if retime_warning is not None:
-        extra_headers["X-Dub-Export-Warning"] = "video-retime-fallback"
-
     save_path = _consume_native_save(save_authorization)
     if save_path:
         result = _native_save(output_path, save_path, dl_name, media_type="video/mp4")
-        if retime_warning is not None:
-            result["warning"] = {"type": "video_retime_fallback", **retime_warning}
         return result
 
     return FileResponse(
         output_path, media_type="video/mp4",
-        headers={"Content-Disposition": content_disposition(dl_name), **extra_headers},
+        headers={"Content-Disposition": content_disposition(dl_name)},
     )
 
 
@@ -1194,7 +1192,7 @@ async def dub_preview_video(
     os.makedirs(exports_dir, exist_ok=True)
     bg_suffix = "surgical_v2_" + Path(bg_audio).stem if (preserve_bg and has_bg) else "nobg"
     preview_path = os.path.realpath(
-        os.path.join(exports_dir, f"preview_v2_{lang}_{bg_suffix}.mp4")
+        os.path.join(exports_dir, f"preview_v3_{lang}_{bg_suffix}.mp4")
     )
     if not preview_path.startswith(_base + os.sep):
         raise HTTPException(status_code=400, detail="Invalid path")
@@ -1234,7 +1232,7 @@ async def dub_preview_video(
 
         retime_decision = None
         smart_track_dur = 0.0
-        if retime_kind == "smart_fit" and retime_entry:
+        if retime_kind in {"smart_fit", "stretch_video"} and retime_entry:
             smart_orig_dur = float(retime_entry.get("orig_duration") or job.get("duration") or 0.0)
             smart_track_dur = float(
                 retime_entry.get("total_duration") or track_info.get("duration") or 0.0
@@ -1262,17 +1260,13 @@ async def dub_preview_video(
             except Exception as e:
                 if (isinstance(e, RetimeError) and e.stage == "aborted") or job.get("aborted"):
                     raise HTTPException(status_code=409, detail="Preview aborted")
-                # Preview is best-effort: fall back to the un-retimed video
-                # rather than a black player. The export path surfaces the
-                # structured warning; here we just log.
-                retime_decision = None
-                logger.exception(
-                    "Smart Fit preview retime failed for job %s — previewing "
-                    "without per-segment retime",
-                    log_safe(job_id),
-                )
+                logger.exception("Preview retime failed for job %s", log_safe(job_id))
+                raise HTTPException(
+                    status_code=500,
+                    detail="Video timing could not be rendered. Retry the preview or regenerate with Strict Slot.",
+                ) from e
 
-        cmd = [ffmpeg, "-i", video_path]
+        cmd = [ffmpeg, "-reinit_filter", "0", "-i", video_path]
         input_idx = 1
         retimed_idx = None
         if retime_decision is not None and retime_decision.mode == "file":
@@ -1295,15 +1289,7 @@ async def dub_preview_video(
         filter_parts: list[str] = []
         video_map = "0:v:0"
         video_reencode = False
-        if stretch_entry:
-            orig_dur = float(stretch_entry.get("orig_duration") or job.get("duration") or 0.0)
-            graph, vlabel = _build_video_stretch_filter_graph(
-                stretch_entry["plan"], orig_dur, video_input_idx=0,
-            )
-            if graph:
-                filter_parts.append(graph)
-                video_map = vlabel
-        elif retime_decision is not None:
+        if retime_decision is not None:
             if retime_decision.mode == "filter":
                 filter_parts.append(retime_decision.graph)
                 video_map = retime_decision.label
@@ -1317,6 +1303,19 @@ async def dub_preview_video(
                     )
                     video_map = "[vtpad]"
                     video_reencode = True
+        elif stretch_entry:
+            scale_norm = None
+            dims = await probe_video_dimensions(video_path)
+            if dims:
+                scale_norm = f"{dims[0]}:{dims[1]}"
+            orig_dur = float(stretch_entry.get("orig_duration") or job.get("duration") or 0.0)
+            graph, vlabel = _build_video_stretch_filter_graph(
+                stretch_entry["plan"], orig_dur, video_input_idx=0,
+                scale_norm=scale_norm,
+            )
+            if graph:
+                filter_parts.append(graph)
+                video_map = vlabel
 
         # Smart Fit drift absorption (audio): silence-pad the dub chain out
         # to the retimed video length so the preview doesn't end audio early.
@@ -1344,7 +1343,7 @@ async def dub_preview_video(
 
         # Retime path needs a real encode; stream-copy otherwise (the batched
         # Smart Fit intermediate is already encoded — copy unless tpad'ed).
-        if stretch_entry or video_reencode:
+        if (stretch_entry and retime_decision is None) or video_reencode:
             cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p"]
         else:
             cmd += ["-c:v", "copy"]
@@ -1545,6 +1544,32 @@ async def dub_get_thumb(job_id: str):
     if not os.path.exists(thumb):
         raise HTTPException(status_code=404, detail="Thumbnail not available")
     return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+
+@router.api_route("/dub/preview-stem/{job_id}/{stem}", methods=["GET", "HEAD"], dependencies=[Depends(reject_cross_site_get)])
+async def dub_preview_stem(
+    job_id: str,
+    stem: Literal["voices", "background"],
+    lang: str = Query(...),
+) -> FileResponse:
+    """Range-stream preview stems on the dubbed timeline; never apply UI gains.
+
+    Background preparation reuses the same cached surgical/retimed bed as
+    exports. Volume gestures never request or regenerate this endpoint.
+    """
+    _existing_job_dir_or_404(job_id)
+    lang = _safe_lang_or_400(lang)
+    job = _get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    track = (job.get("dubbed_tracks") or {}).get(lang)
+    if not track:
+        raise HTTPException(status_code=404, detail="Dubbed track not found")
+    if stem == "voices":
+        path = _dub_artifact(track.get("path"), job_id, missing_detail="Dubbed audio file not found")
+    else:
+        path = await _preserved_background(job, job_id, lang)
+    return FileResponse(path, media_type="audio/wav")
+
 
 @router.get("/dub/audio/{job_id}")
 async def dub_get_audio(job_id: str):

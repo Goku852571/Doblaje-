@@ -297,3 +297,58 @@ def test_auto_select_no_speech_within_transcript_limit_still_offers_transcript()
 
     with pytest.raises(ValueError, match=r"\[clone_ref_no_speech\].*matching transcript"):
         model.create_voice_clone_prompt((audio, 100), ref_text=None)
+
+
+def test_estimate_target_tokens_reserves_trailing_headroom_unless_explicit_duration():
+    from omnivoice.models.omnivoice import OmniVoice
+    from omnivoice.utils.duration import RuleDurationEstimator
+
+    model = OmniVoice.__new__(OmniVoice)
+    model.duration_estimator = RuleDurationEstimator()
+
+    bare = int(model.duration_estimator.estimate_duration("Hola mundo.", "Hola.", 20))
+    auto_tok = model._estimate_target_tokens("Hola mundo.", "Hola.", 20, add_headroom=True)
+    fixed_tok = model._estimate_target_tokens("Hola mundo.", "Hola.", 20, add_headroom=False)
+
+    assert fixed_tok == max(1, bare)
+    assert auto_tok >= fixed_tok + 2
+
+
+def test_post_process_audio_preserves_soft_ending_decay():
+    from omnivoice.models.omnivoice import OmniVoice
+
+    model = OmniVoice.__new__(OmniVoice)
+    model.sampling_rate = 24_000
+
+    # 0.5s speech + 0.15s soft decaying consonant tail (amplitude 0.02..0.004)
+    sr = 24_000
+    speech = torch.full((1, int(0.5 * sr)), 0.1)
+    decay = torch.linspace(0.03, 0.005, int(0.10 * sr)).unsqueeze(0)
+    raw = torch.cat([speech, decay], dim=-1)
+
+    out = model._post_process_audio(raw, postprocess_output=True, ref_rms=0.1)
+    # 0.1s pad at end -> inspect the last 80ms of the decaying consonant right before pad.
+    tail_before_pad = out[0, -int(0.18 * sr) : -int(0.10 * sr)]
+    # Gentle 15ms anti-click fade must leave most of the final 80ms consonant un-crushed.
+    assert float(tail_before_pad[: int(0.05 * sr)].mean()) > 0.012
+
+
+def test_strip_isolated_edge_glitches_drops_blips_and_keeps_speech():
+    from omnivoice.utils.audio import strip_isolated_edge_glitches
+
+    sr = 24_000
+    blip = torch.full((1, int(0.04 * sr)), 0.08)
+    gap = torch.zeros((1, int(0.30 * sr)))
+    speech = torch.full((1, int(0.80 * sr)), 0.1)
+
+    with_glitches = torch.cat([blip, gap, speech, gap, blip], dim=-1)
+    cleaned = strip_isolated_edge_glitches(with_glitches, sr)
+
+    assert cleaned.shape[-1] < with_glitches.shape[-1] - int(0.4 * sr)
+    assert float(cleaned[0, : int(0.02 * sr)].abs().max()) == 0.0
+    assert float(cleaned[0, -int(0.02 * sr) :].abs().max()) == 0.0
+    assert float(cleaned.abs().max()) >= 0.09
+
+    # Real speech ending cleanly without a trailing blip is preserved.
+    clean_speech = torch.cat([speech, torch.zeros((1, int(0.05 * sr)))], dim=-1)
+    assert strip_isolated_edge_glitches(clean_speech, sr).shape[-1] == clean_speech.shape[-1]

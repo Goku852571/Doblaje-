@@ -1117,7 +1117,11 @@ def _omnivoice_installed_passage(ref_audio: str) -> Optional[tuple[str, str]]:
     caller deletes ``wav_path``. A decoded clip with no spoken words is
     remembered so the next chunk does not rank it again.
     """
-    from omnivoice.utils.audio import CLONE_REF_MAX_WINDOWS, CLONE_REF_WINDOW_SECONDS
+    from omnivoice.utils.audio import (
+        CLONE_REF_MAX_WINDOWS,
+        CLONE_REF_WINDOW_SECONDS,
+        slice_reference_window,
+    )
 
     loaded = _read_reference_mono(ref_audio)
     if loaded is None:
@@ -1145,7 +1149,9 @@ def _omnivoice_installed_passage(ref_audio: str) -> Optional[tuple[str, str]]:
     best_index = 0
     n_windows = min(CLONE_REF_MAX_WINDOWS, (len(audio) + window - 1) // window)
     for index in range(n_windows):
-        chunk = audio[index * window:(index + 1) * window]
+        chunk, _start, _end = slice_reference_window(
+            audio, sr, index, CLONE_REF_WINDOW_SECONDS
+        )
         if len(chunk) == 0:
             continue
         fd, path = tempfile.mkstemp(suffix=".wav")
@@ -1185,7 +1191,7 @@ def _omnivoice_installed_passage(ref_audio: str) -> Optional[tuple[str, str]]:
 
 def _materialize_window(ref_audio: str, index: int) -> Optional[str]:
     """Write one previously chosen 15 s window. The caller deletes the file."""
-    from omnivoice.utils.audio import CLONE_REF_WINDOW_SECONDS
+    from omnivoice.utils.audio import CLONE_REF_WINDOW_SECONDS, slice_reference_window
 
     loaded = _read_reference_mono(ref_audio)
     if loaded is None or index < 0:
@@ -1194,7 +1200,9 @@ def _materialize_window(ref_audio: str, index: int) -> Optional[str]:
     window = int(CLONE_REF_WINDOW_SECONDS * sr)
     if window <= 0:
         return None
-    chunk = audio[index * window:(index + 1) * window]
+    chunk, _start, _end = slice_reference_window(
+        audio, sr, index, CLONE_REF_WINDOW_SECONDS
+    )
     if len(chunk) == 0:
         return None
     import soundfile as sf
@@ -1311,7 +1319,7 @@ def _get_clone_prompt(
                 # The selected recognizer is unknown; a reusable prompt could
                 # belong to another window with exactly the same transcript.
                 cacheable = False
-            passage_context = (identity, recalled_index)
+            passage_context = (identity, recalled_index, "clean_v2")
         elif ref_audio and not ref_text:
             try:
                 unresolved_key = _clone_prompt_key(

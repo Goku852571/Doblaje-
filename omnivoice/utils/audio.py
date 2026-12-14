@@ -317,7 +317,7 @@ def tensor_to_audiosegment(tensor, sample_rate):
 def fade_and_pad_audio(
     audio: torch.Tensor,
     pad_duration: float = 0.1,
-    fade_duration: float = 0.1,
+    fade_duration: float = 0.015,
     sample_rate: int = 24000,
 ) -> torch.Tensor:
     """
@@ -438,8 +438,8 @@ def cross_fade_chunks(
         return chunks[0]
 
     total_n = int(silence_duration * sample_rate)
-    fade_n = total_n // 3
-    silence_n = fade_n  # middle silent gap
+    fade_n = min(int(0.02 * sample_rate), total_n // 3) if total_n > 0 else 0
+    silence_n = max(0, total_n - 2 * fade_n)  # middle silent gap
     merged = chunks[0].clone()
 
     for chunk in chunks[1:]:
@@ -466,3 +466,221 @@ def cross_fade_chunks(
         merged = torch.cat(parts, dim=-1)
 
     return merged
+
+
+def snap_window_bounds(
+    audio,
+    sample_rate: int,
+    index: int,
+    window_seconds: float = CLONE_REF_WINDOW_SECONDS,
+    *,
+    search_seconds: float = 4.0,
+    min_keep_seconds: float = 4.0,
+) -> tuple[int, int]:
+    """Choose start/end sample bounds for window ``index`` aligned to pauses.
+
+    Cutting a long voice-clone reference at an arbitrary ``index * 15s`` sample
+    boundary slices mid-word, creating an abrupt clipped phoneme at the edge of
+    ``ref_audio_tokens`` that destabilizes the reference/target boundary and
+    causes audible noise bursts at the start of generated audio.
+
+    Keeps the returned span ``<= int(window_seconds * sample_rate)`` and leaves
+    uniform/constant signals untouched at their nominal ``index * window``
+    boundaries.
+    """
+    if isinstance(audio, torch.Tensor):
+        mono = audio.detach().to("cpu", dtype=torch.float32)
+        if mono.dim() > 1:
+            mono = mono.mean(dim=0)
+        arr = mono.numpy()
+    else:
+        arr = np.asarray(audio, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.reshape(-1, arr.shape[-1]).mean(axis=0)
+
+    total = int(arr.shape[0])
+    window = int(window_seconds * sample_rate)
+    if total == 0 or window <= 0 or sample_rate <= 0:
+        return 0, total
+    if total <= window:
+        return 0, total
+
+    raw_start = index * window
+    raw_end = min(total, (index + 1) * window)
+    if raw_start >= total:
+        return total, total
+    if raw_end - raw_start <= int(min_keep_seconds * sample_rate):
+        return raw_start, raw_end
+
+    frame = max(1, int(0.02 * sample_rate))  # 20 ms analysis frames
+    win_slice = arr[raw_start:raw_end]
+    n_frames = win_slice.shape[0] // frame
+    if n_frames < 4:
+        return raw_start, raw_end
+
+    trimmed = win_slice[: n_frames * frame].reshape(n_frames, frame)
+    frame_rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+    local_level = float(np.percentile(frame_rms, 85))
+    if not math.isfinite(local_level) or local_level <= 0.0:
+        return raw_start, raw_end
+
+    # A pause valley sits at least ~18 dB below active local speech. Uniform test
+    # signals have min == local_level, so no frame crosses this threshold and
+    # nominal bounds are preserved verbatim.
+    valley_thresh = max(1e-4, local_level * 0.12)
+    min_keep = min(int(min_keep_seconds * sample_rate), (raw_end - raw_start) // 2)
+    search_frames = max(1, int(search_seconds * sample_rate) // frame)
+
+    def _find_best_pause(f_lo: int, f_hi: int, *, prefer_last: bool) -> int | None:
+        if f_hi <= f_lo:
+            return None
+        sub = frame_rms[f_lo:f_hi]
+        quiet = sub <= valley_thresh
+        if not np.any(quiet):
+            return None
+        # Find contiguous silent runs and prefer the closest genuine pause
+        # to the nominal edge (requiring >= 2 frames / 40ms when available).
+        padded = np.concatenate(([False], quiet, [False])).astype(np.int8)
+        edges = np.diff(padded)
+        starts = np.flatnonzero(edges == 1)
+        ends = np.flatnonzero(edges == -1)
+        runs = [(int(s), int(e)) for s, e in zip(starts, ends)]
+        long_runs = [r for r in runs if (r[1] - r[0]) >= 2]
+        chosen_runs = long_runs if long_runs else runs
+        run_s, run_e = chosen_runs[-1] if prefer_last else chosen_runs[0]
+        # Cut at the quietest sample-frame midpoint inside the chosen pause.
+        sub_run = sub[run_s:run_e]
+        best_rel = int(np.argmin(sub_run))
+        mid_rel = (run_s + run_e - 1) // 2
+        best_frame = f_lo + (mid_rel if sub[mid_rel] <= valley_thresh else run_s + best_rel)
+        return raw_start + best_frame * frame + frame // 2
+
+    start = raw_start
+    if raw_start > 0:
+        f_hi_start = min(n_frames, search_frames)
+        # Do not shrink below min_keep.
+        max_start_frames = max(0, ((raw_end - min_keep) - raw_start) // frame)
+        f_hi_start = min(f_hi_start, max_start_frames)
+        snapped = _find_best_pause(0, f_hi_start, prefer_last=False)
+        if snapped is not None:
+            start = min(snapped, raw_end - min_keep)
+
+    end = raw_end
+    if raw_end < total:
+        min_end_frames = max(0, ((start + min_keep) - raw_start + frame - 1) // frame)
+        f_lo_end = max(min_end_frames, n_frames - search_frames)
+        snapped = _find_best_pause(f_lo_end, n_frames, prefer_last=True)
+        if snapped is not None:
+            end = max(snapped, start + min_keep)
+
+    end = min(end, start + window, total)
+    return start, end
+
+
+def slice_reference_window(
+    audio: np.ndarray,
+    sample_rate: int,
+    index: int,
+    window_seconds: float = CLONE_REF_WINDOW_SECONDS,
+) -> tuple[np.ndarray, int, int]:
+    """Slice window ``index`` cleanly at pause boundaries with short edge fades."""
+    start, end = snap_window_bounds(audio, sample_rate, index, window_seconds)
+    chunk = np.array(audio[start:end], dtype=np.float32, copy=True)
+    fade = min(int(0.015 * sample_rate), chunk.shape[0] // 8)
+    if fade > 0:
+        if start > 0:
+            chunk[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        if end < audio.shape[0]:
+            chunk[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    return chunk, start, end
+
+
+def strip_isolated_edge_glitches(
+    audio: torch.Tensor,
+    sample_rate: int,
+    *,
+    max_glitch_ms: int = 120,
+    min_gap_ms: int = 160,
+    keep_ms: int = 40,
+) -> torch.Tensor:
+    """Drop tiny isolated diffusion blips separated from speech by silence.
+
+    Diffusion decoding can leave a 20-100 ms boundary transient at the start or
+    end of an utterance separated from real speech by >= 160 ms of silence; this
+    would otherwise defeat edge silence trimming and appear as a click/pop.
+    """
+    if audio is None or sample_rate <= 0 or audio.shape[-1] < int(1.0 * sample_rate):
+        return audio
+
+    step = max(1, int(0.01 * sample_rate))  # 10 ms frames
+    n_frames = audio.shape[-1] // step
+    if n_frames < 50:
+        return audio
+
+    mono = audio.detach().to("cpu", dtype=torch.float32)
+    if mono.dim() > 1:
+        mono = mono.reshape(-1, mono.shape[-1]).abs().amax(dim=0)
+    else:
+        mono = mono.abs()
+    frames = mono[: n_frames * step].view(n_frames, step)
+    frame_rms = torch.sqrt(torch.mean(frames * frames, dim=1))
+    active_level = float(torch.quantile(frame_rms, 0.85))
+    if not math.isfinite(active_level) or active_level <= 0.0:
+        return audio
+
+    thresh = max(1e-4, active_level * 0.06)
+    active = frame_rms > thresh
+    active_idx = torch.nonzero(active).flatten()
+    if active_idx.numel() == 0:
+        return audio
+
+    max_glitch_frames = max(1, max_glitch_ms // 10)
+    min_gap_frames = max(1, min_gap_ms // 10)
+    keep_frames = max(0, keep_ms // 10)
+    min_body_frames = max(1, int(0.5 / 0.01))
+
+    lo_f = 0
+    hi_f = n_frames
+
+    # Strip isolated trailing edge pop preceded by a silence gap.
+    last_a = int(active_idx[-1].item())
+    # Walk backwards from last_a through the active island (tolerating 1-frame dips).
+    island_start = last_a
+    while island_start > 0 and (
+        bool(active[island_start - 1])
+        or (island_start >= 2 and bool(active[island_start - 2]))
+    ):
+        island_start -= 1
+    island_len = last_a - island_start + 1
+    if island_len <= max_glitch_frames and island_start >= min_body_frames + min_gap_frames:
+        prev_active = torch.nonzero(active[:island_start]).flatten()
+        if prev_active.numel() > 0:
+            body_end = int(prev_active[-1].item())
+            gap = island_start - body_end - 1
+            if gap >= min_gap_frames and body_end >= min_body_frames:
+                hi_f = min(hi_f, body_end + 1 + keep_frames)
+
+    # Strip isolated leading edge pop followed by a silence gap >= 200 ms.
+    first_a = int(active_idx[0].item())
+    island_end = first_a
+    while island_end + 1 < hi_f and (
+        bool(active[island_end + 1])
+        or (island_end + 2 < hi_f and bool(active[island_end + 2]))
+    ):
+        island_end += 1
+    head_len = island_end - first_a + 1
+    if head_len <= max_glitch_frames:
+        next_active = torch.nonzero(active[island_end + 1 : hi_f]).flatten()
+        if next_active.numel() > 0:
+            body_start = island_end + 1 + int(next_active[0].item())
+            gap = body_start - island_end - 1
+            if gap >= max(min_gap_frames, 20) and (hi_f - body_start) >= min_body_frames:
+                lo_f = max(lo_f, body_start - keep_frames)
+
+    if lo_f == 0 and hi_f == n_frames:
+        return audio
+    s = lo_f * step
+    e = audio.shape[-1] if hi_f == n_frames else min(audio.shape[-1], hi_f * step)
+    if e <= s:
+        return audio
+    return audio[..., s:e]

@@ -764,6 +764,61 @@ async def probe_frame_rates(path: str) -> "tuple[str, str] | None":
         return None
 
 
+async def probe_video_dimensions(path: str) -> "tuple[int, int] | None":
+    """Return (width, height) integers for the first video stream, or None."""
+    ffprobe = find_ffprobe()
+    if not ffprobe or not os.path.isfile(path):
+        return None
+    try:
+        proc = await spawn_subprocess(
+            ffprobe, "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "csv=p=0",
+            path,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        if proc.returncode != 0:
+            return None
+        parts = stdout.decode().strip().split(",")
+        if len(parts) < 2:
+            return None
+        w, h = int(parts[0].strip()), int(parts[1].strip())
+        return (w, h) if w > 0 and h > 0 else None
+    except Exception as e:
+        logger.debug("probe_video_dimensions failed for %s: %s", log_safe(os.path.basename(str(path))), log_safe(e))
+        return None
+
+
+def probe_video_dimensions_sync(path: str) -> "tuple[int, int] | None":
+    """Synchronous version for non-async callers."""
+    import subprocess
+    ffprobe = find_ffprobe()
+    if not ffprobe or not os.path.isfile(path):
+        return None
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        if proc.returncode != 0:
+            return None
+        parts = proc.stdout.strip().split(",")
+        if len(parts) < 2:
+            return None
+        w, h = int(parts[0].strip()), int(parts[1].strip())
+        return (w, h) if w > 0 and h > 0 else None
+    except Exception as e:
+        logger.debug("probe_video_dimensions_sync failed for %s: %s", log_safe(os.path.basename(str(path))), log_safe(e))
+        return None
+
+
+
 def has_audio_stream(path: str) -> "bool | None":
     """Whether a media file carries at least one audio stream.
 

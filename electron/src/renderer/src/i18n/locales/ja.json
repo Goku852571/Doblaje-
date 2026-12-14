@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} は参照音声を使用できないため、この保存済みの音声をそのサンプルから再生成できません。OmniVoice など音声クローンに対応したエンジンに切り替えてください。"
   },
   "dub": {
+    "script_json_copy": "台本をコピー（JSON）",
+    "script_json_copied": "台本をクリップボードにコピーしました",
+    "script_json_copy_failed": "台本をコピーできませんでした",
+    "preview_voices": "音声（吹き替え）",
+    "preview_background": "背景音",
+    "preview_mix_hint": "プレビュー専用：これらの設定は吹き替えトラックにのみ適用され、元の音声や書き出しには影響しません。",
+    "preview_mix_failed": "プレビューの音声トラックを再生できませんでした。背景音の分離が利用可能か確認して、もう一度お試しください。",
+    "script_json_button": "台本 / JSON",
+    "script_json_export": "元の台本をエクスポート (JSON)",
+    "script_json_help": "認識した会話をエクスポートし、各区間の translation を入力して、JSON を読み込み、選択した翻訳先言語に適用します。ID、原文、時刻、言語コードは変更しないでください。SRT、VTT、TXT にも対応しています。",
+    "script_json_invalid": "JSON 台本が無効です。言語、ID、原文、時刻を確認し、すべての区間に翻訳を入力してください。",
     "timing_label": "タイミング",
     "timing_concise": "簡潔",
     "timing_stretch_video": "動画を引き伸ばす",

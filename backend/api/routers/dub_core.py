@@ -1715,9 +1715,8 @@ async def dub_transcribe_stream(
                         "error": failure["detail"],
                         "error_code": failure["code"],
                     }
-                # Success → keep it. Failure/timeout → retry once on a fresh
-                # worker (the internal _transcribe_chunk except returns an
-                # error-part; the timeout path already reset the pool).
+                # Completed failures may retry; a timed-out native call must
+                # not be retried while its worker can still be running.
                 if part is not None and not part.get("error"):
                     break
                 if timed_out:
@@ -1734,7 +1733,8 @@ async def dub_transcribe_stream(
                 if part.get("error_code"):
                     chunk_error_codes.append(part["error_code"])
                 logger.warning("Chunk %d/%d error: %s", i + 1, chunks_n, log_safe(part["error"]))
-            if timed_out:
+                # Stop after retries are exhausted. A gap anywhere in the
+                # transcript must not become a successful, partly silent dub.
                 break
             if detected_lang is None and part.get("language"):
                 detected_lang = part["language"]
@@ -1791,13 +1791,14 @@ async def dub_transcribe_stream(
             yield _sse_event("aborted", {})
             return
 
-        # Empty-transcription guard: if every chunk came back with zero
-        # segments we can't proceed to diarization/clone extraction. Emit an
+        # Reject incomplete passes even when earlier chunks produced speech.
+        # Neither a failed chunk nor an empty transcript may reach diarization,
+        # clone extraction or publication of transcription_complete. Emit an
         # actionable error so the UI can surface a Retry instead of silently
         # landing in an empty editor. Commonly caused by a first-run model
         # download failure, a PyTorch 2.6 weights_only regression inside
         # whisperx's VAD load, or an unsupported audio format.
-        if not all_segments:
+        if chunk_errors or not all_segments:
             # Deduplicate while preserving order so one root cause doesn't
             # repeat N times in the UI toast. Sanitize each message so home
             # paths / tokens from a backend traceback never leak (#255).
@@ -1824,7 +1825,10 @@ async def dub_transcribe_stream(
                     "too short, or in an unsupported format. Try re-uploading or "
                     "check that the source has an audible speech track."
                 )
-            logger.error("transcribe yielded 0 segments (job=%s): %s", log_safe(job_id), log_safe(detail))
+            logger.error(
+                "transcription incomplete (job=%s, failed_chunks=%d, segments=%d): %s",
+                log_safe(job_id), len(chunk_errors), len(all_segments), log_safe(detail),
+            )
             payload = {"detail": detail, "retryable": True}
             if chunk_error_codes:
                 payload["code"] = chunk_error_codes[0]

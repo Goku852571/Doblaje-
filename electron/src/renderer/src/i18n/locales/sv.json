@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}} kan inte använda referensljud och kan därför inte återskapa den sparade rösten från dess exempel. Byt till en motor som stöder röstkloning, till exempel OmniVoice."
   },
   "dub": {
+    "script_json_copy": "Kopiera manus (JSON)",
+    "script_json_copied": "Manuset har kopierats till urklipp",
+    "script_json_copy_failed": "Det gick inte att kopiera manuset",
+    "preview_voices": "Röster (dubbning)",
+    "preview_background": "Bakgrundsljud",
+    "preview_mix_hint": "Endast förhandsvisning: reglagen gäller dubbade spår, inte originalljud eller exporter.",
+    "preview_mix_failed": "Kunde inte spela upp förhandsvisningens ljudspår. Kontrollera att bakgrundsseparering är tillgänglig och försök igen.",
+    "script_json_button": "Manus / JSON",
+    "script_json_export": "Exportera originalmanus (JSON)",
+    "script_json_help": "Exportera den identifierade dialogen, fyll i translation för varje segment och läs in JSON för valt målspråk. Behåll ID, originaltext, tider och språkkoder. Även SRT, VTT och TXT stöds.",
+    "script_json_invalid": "Ogiltigt JSON-manus. Kontrollera språk, ID, originaltext och tider och översätt alla segment.",
     "timing_label": "Tajming",
     "timing_concise": "Kortfattat",
     "timing_stretch_video": "Förläng video",

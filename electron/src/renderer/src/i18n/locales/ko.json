@@ -620,6 +620,17 @@
     "engine_cannot_reuse_sample": "{{engine}}은(는) 참조 오디오를 사용할 수 없어 저장된 이 음성을 샘플로 다시 생성할 수 없습니다. OmniVoice처럼 음성 복제를 지원하는 엔진으로 전환하세요."
   },
   "dub": {
+    "script_json_copy": "대본 복사 (JSON)",
+    "script_json_copied": "대본을 클립보드에 복사했습니다",
+    "script_json_copy_failed": "대본을 복사할 수 없습니다",
+    "preview_voices": "음성 (더빙)",
+    "preview_background": "배경음",
+    "preview_mix_hint": "미리보기 전용: 이 설정은 더빙 트랙에만 적용되며 원본 오디오나 내보내기에는 영향을 주지 않습니다.",
+    "preview_mix_failed": "미리보기 오디오 트랙을 재생할 수 없습니다. 배경음 분리가 가능한지 확인한 후 다시 시도하세요.",
+    "script_json_button": "대본 / JSON",
+    "script_json_export": "원본 대본 내보내기 (JSON)",
+    "script_json_help": "인식된 대화를 내보내고 각 구간의 translation을 입력한 후 JSON을 불러와 선택한 대상 언어에 적용하세요. ID, 원문, 시간, 언어 코드는 유지하세요. SRT, VTT, TXT도 지원합니다.",
+    "script_json_invalid": "잘못된 JSON 대본입니다. 언어, ID, 원문, 시간을 확인하고 모든 구간의 번역을 입력하세요.",
     "timing_label": "타이밍",
     "install_engine_pkg": "{{pkg}} 설치",
     "needs_install_short": "설치 필요",
